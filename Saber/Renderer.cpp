@@ -450,7 +450,18 @@ void Renderer::Render() {
     };
     m_pJobSystem->AddJob([&]() {
         commandListForShadowMaps->PixBeginEvent(L"Shadow maps rendering");
-        pScene->RenderShadowMaps(m_pDeviceContext, commandListForShadowMaps);
+        pScene->ClearShadowMaps(commandListForShadowMaps);
+
+        constexpr EnumFlags<RenderSubsystemType> ShadowCasterTypes[]{
+            RenderSubsystemType::Default,
+            RenderSubsystemType::AlphaKill,
+            RenderSubsystemType::Dynamic,
+            RenderSubsystemType::AlphaKill | RenderSubsystemType::Dynamic
+        };
+        for (const EnumFlags<RenderSubsystemType> type : ShadowCasterTypes) {
+            pScene->RenderShadowMaps(type, m_pDeviceContext, commandListForShadowMaps);
+        }
+
         commandListForShadowMaps->PushForExecution();
     });
 

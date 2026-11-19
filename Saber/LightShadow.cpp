@@ -57,6 +57,23 @@ void LightShadow::Update(
 	m_map.pMap->Resize(pDeviceContext->GetDevice(), m_settings.resolution, m_settings.resolution);
 }
 
+D3D12_VIEWPORT LightShadow::GetViewport() const {
+	const UINT regionSize{ m_map.GetSize() };
+	return {
+		static_cast<float>(m_map.x), static_cast<float>(m_map.y),
+		static_cast<float>(regionSize), static_cast<float>(regionSize),
+		0.f, 1.f
+	};
+}
+
+D3D12_RECT LightShadow::GetScissorRect() const {
+	const UINT regionSize{ m_map.GetSize() };
+	return {
+		static_cast<LONG>(m_map.x), static_cast<LONG>(m_map.y),
+		static_cast<LONG>(m_map.x + regionSize), static_cast<LONG>(m_map.y + regionSize)
+	};
+}
+
 bool DrawSettings(LightShadow& shadow) {
 	bool isChanged{};
 	LightShadow::Settings& settings{ shadow.GetSettings() };

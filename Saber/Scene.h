@@ -153,8 +153,11 @@ public:
         D3D12_RECT scissorRect
     );
 
-    // Depth of every shadow view, ahead of the lighting pass
+    // Once a frame, before the maps are rendered
+    void ClearShadowMaps(std::shared_ptr<CommandList> pCommandList);
+    // Depth of one subsystem's objects into every shadow view, ahead of the lighting pass
     void RenderShadowMaps(
+        const EnumFlags<RenderSubsystemType> type,
         std::shared_ptr<DeviceContext> pDeviceContext,
         std::shared_ptr<CommandList> pCommandList
     );

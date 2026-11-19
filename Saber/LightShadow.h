@@ -58,6 +58,11 @@ public:
 		std::shared_ptr<CommandList> pCommandList
 	);
 
+	// Every view renders into the map's region, each into its own slice. Needs a map
+	D3D12_VIEWPORT GetViewport() const;
+	D3D12_RECT GetScissorRect() const;
+	UINT GetSlice(size_t viewId) const { return m_map.firstSlice + static_cast<UINT>(viewId); }
+
 private:
 	UINT16 m_viewCount{};
 	Settings m_settings{};
