@@ -1,6 +1,7 @@
 #include "Scene.h"
 
 #include <algorithm>
+#include <cstring>
 #include <functional>
 
 #include "Buffer.h"
@@ -20,6 +21,18 @@
 #include "RenderSubsystem.h"
 #include "Texture.h"
 #include "TextureResource.h"
+
+namespace {
+    // The storage is the CPU copy: an element equal to it isn't written, and the updater
+    // uploads only the span of the ones that were
+    template <typename T>
+    void UpdateIfChanged(Buffer<T>& buffer, size_t id, const T& data) {
+        if (id < buffer.GetStorageDataSize() && !std::memcmp(&buffer.GetStorageData()[id], &data, sizeof(T))) {
+            return;
+        }
+        buffer.UpdateAt(id, data);
+    }
+}
 
 Scene::Scene(
     const std::wstring& name,
@@ -65,6 +78,22 @@ m_pGBuffer(pGBuffer)
     m_pLightCB->CreateStorage<WholeBufferStorage<LightBuffer>>();
     m_pLightCB->CreateUpdater<WholeBufferUpdater<LightBuffer>>();
     m_pLightCB->UpdateAll(&m_lightBuffer, 1);
+
+    // Initial capacity, the buffer grows when the scene needs more
+    constexpr size_t LightsCapacity{ 16 };
+    m_pLightsBuffer = std::make_shared<Buffer<LightDesc>>(
+        m_name + L"/LightsBuffer",
+        pDeviceContext,
+        LightsCapacity,
+        GPUResource::AllocationDesc{},
+        GPUResource::ResourceDesc{
+            CD3DX12_RESOURCE_DESC::Buffer(0),
+            D3D12_RESOURCE_STATE_GENERIC_READ
+        },
+        EnumFlags<ResourceView>{ ResourceView::None }
+    );
+    m_pLightsBuffer->CreateStorage<VectorBufferStorage<LightDesc>>();
+    m_pLightsBuffer->CreateUpdater<RangeBufferUpdater<LightDesc>>();
 
     m_pShadowViewCB = std::make_shared<Buffer<ShadowViewCB>>(
         m_name + L"/ShadowViewCB",
@@ -256,10 +285,6 @@ bool Scene::AddLight(const std::shared_ptr<LightSource>& pLight) {
     }
 
     std::scoped_lock<std::mutex> lock(m_lightBufferMutex);
-    if (m_pLights.size() == LIGHTS_MAX_COUNT) {
-        return false;
-    }
-
     m_pLights.push_back(pLight);
     return true;
 }
@@ -421,6 +446,10 @@ void Scene::RunDeferredShading(
         pCommandListCompute,
         D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER
     );
+    m_pLightsBuffer->GetResource()->ResourceTransition(
+        pCommandListCompute,
+        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+    );
     // All shader stages: the UI previews single-slice maps from a pixel shader
     for (const auto& pMap : m_shadowMaps) {
         pMap->GetTexture()->ResourceTransition(
@@ -449,6 +478,10 @@ void Scene::RunDeferredShading(
             pD3D12CommandList->SetComputeRootDescriptorTable(rootParamId++, m_pDepthBuffer->GetSrvGpuDescHandle());
             pD3D12CommandList->SetComputeRootDescriptorTable(rootParamId++, pMaterialManager->GetMaterialCbvRange()->GetGpuHandle());
             pD3D12CommandList->SetComputeRootDescriptorTable(rootParamId++, pMaterialManager->GetMaterialSrvRange()->GetGpuHandle());
+            pD3D12CommandList->SetComputeRootShaderResourceView(
+                rootParamId++,
+                m_pLightsBuffer->GetResource()->GetD3D12Resource()->GetGPUVirtualAddress()
+            );
         }
     );
 }
@@ -561,8 +594,10 @@ void Scene::UpdateLightBuffer(
             AddShadowViews(light, *pShadow, viewCBs);
         }
 
-        m_lightBuffer.lights[lightId] = lightDesc;
+        UpdateIfChanged(*m_pLightsBuffer, lightId, lightDesc);
     }
+
+    m_pLightsBuffer->PerformUpdate(pDeviceContext, pCommandList);
 
     if (!viewCBs.empty()) {
         m_pShadowViewCB->UpdateAll(viewCBs.data(), viewCBs.size());
@@ -634,9 +669,9 @@ void Scene::DrawSettingsUI() {
             DrawSettings(m_lightBuffer);
 
             ImGui::SeparatorText("Sources");
-            ImGui::Text("Count: %zu / %d", m_pLights.size(), LIGHTS_MAX_COUNT);
+            ImGui::Text("Count: %zu", m_pLights.size());
 
-            if (ImGui::Button("+") && m_pLights.size() < LIGHTS_MAX_COUNT) {
+            if (ImGui::Button("+")) {
                 m_pLights.push_back(std::make_shared<PointLight>());
             }
             ImGui::SameLine();

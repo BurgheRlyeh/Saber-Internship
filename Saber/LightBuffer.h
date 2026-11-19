@@ -3,8 +3,6 @@
 
 #include "HlslTypesDef.h"
 
-#define LIGHTS_MAX_COUNT 10
-
 // Per scene, across all lights
 #define SHADOW_VIEWS_MAX_COUNT 16
 
@@ -28,8 +26,7 @@ struct LightDesc {
 
 struct LightBuffer {
     float4 ambientColorAndPower;
-    uint4 lightsCount;
-    LightDesc lights[LIGHTS_MAX_COUNT];
+    uint4 lightsCount;  // x - sources in the light buffer
 
 #ifdef __cplusplus
     void SetAmbientLight(

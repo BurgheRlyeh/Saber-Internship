@@ -50,6 +50,10 @@ class Scene {
     std::shared_ptr<Buffer<LightBuffer>> m_pLightCB{};
     std::mutex m_lightBufferMutex{};
 
+    // Bound by the lighting pass as a root SRV, grows with the scene. A source is at its
+    // index in m_pLights and is written only when it changes
+    std::shared_ptr<Buffer<LightDesc>> m_pLightsBuffer{};
+
     // One element per shadow view, 256-aligned so each one binds as a root CBV
     struct alignas(D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT) ShadowViewCB {
         CameraBuffer camera;

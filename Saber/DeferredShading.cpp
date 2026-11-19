@@ -22,7 +22,7 @@ std::shared_ptr<ComputeObject> DeferredShading::CreateDefferedShadingComputeObje
 
 Microsoft::WRL::ComPtr<D3DBlob> DeferredShading::CreateRootSignatureBlob() {
     size_t rpId{};
-    CD3DX12_ROOT_PARAMETER1 rootParameters[7]{};
+    CD3DX12_ROOT_PARAMETER1 rootParameters[8]{};
     rootParameters[rpId++].InitAsConstantBufferView(0);
     rootParameters[rpId++].InitAsConstantBufferView(1);
 
@@ -45,6 +45,9 @@ Microsoft::WRL::ComPtr<D3DBlob> DeferredShading::CreateRootSignatureBlob() {
     CD3DX12_DESCRIPTOR_RANGE1 rangeSrvsMaterial[1]{};
     rangeSrvsMaterial[0].Init(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, -1, 3, 0, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE);
     rootParameters[rpId++].InitAsDescriptorTable(_countof(rangeSrvsMaterial), rangeSrvsMaterial);
+
+    // Light sources: a structured buffer that grows with the scene
+    rootParameters[rpId++].InitAsShaderResourceView(0, 1);
 
     D3D12_STATIC_SAMPLER_DESC sampler{
         .Filter{ D3D12_FILTER_ANISOTROPIC },

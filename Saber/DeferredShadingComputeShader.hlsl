@@ -16,6 +16,8 @@ RWTexture2D<float4> output : register(u0);
 ConstantBuffer<MaterialCB> Materials : register(b2);
 Texture2D<float4> MaterialsTextures[] : register(t3);
 
+StructuredBuffer<LightDesc> Lights : register(t0, space1);
+
 SamplerState s1 : register(s0);
 
 float3 WorldPositionFromDepth(float2 uv, float depth)
@@ -128,7 +130,7 @@ void main(ComputeShaderInput IN)
     for (uint i = 0; i < LightCB.lightsCount.x; ++i)
     {
         Lighting lighting = GetLight(
-            LightCB.lights[i],
+            Lights[i],
             worldPos,
             CameraCB.cameraPosition.xyz,
             norm,
