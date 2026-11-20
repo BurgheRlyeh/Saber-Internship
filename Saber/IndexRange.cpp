@@ -127,6 +127,11 @@ GrowingRangeAllocator::GrowingRangeAllocator(size_t capacity)
 	: m_allocator(capacity)
 {}
 
+size_t GrowingRangeAllocator::GetCapacity() {
+	std::scoped_lock<std::mutex> lock(m_mutex);
+	return m_allocator.GetCapacity();
+}
+
 std::unique_ptr<IdRange> GrowingRangeAllocator::Allocate(size_t size) {
 	std::scoped_lock<std::mutex> lock(m_mutex);
 

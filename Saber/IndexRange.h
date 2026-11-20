@@ -108,6 +108,8 @@ class GrowingRangeAllocator : public std::enable_shared_from_this<GrowingRangeAl
 public:
 	explicit GrowingRangeAllocator(size_t capacity);
 
+	size_t GetCapacity();
+
 	std::unique_ptr<IdRange> Allocate(size_t size);
 
 private:

@@ -80,12 +80,14 @@ DepthBuffer::DepthBuffer(
 	UINT height,
 	DXGI_FORMAT format,
 	D3D12_RESOURCE_FLAGS flags,
-	UINT16 arraySize
-) : m_name(name)
+	UINT16 arraySize,
+	bool forceArraySrv
+) : m_name(name),
+	m_forceArraySrv(forceArraySrv || arraySize > 1)
 {
 	assert(DepthFormatToSrv(format) != DXGI_FORMAT_UNKNOWN);
 	assert(arraySize > 0);
-	assert(arraySize == 1 || !DepthFormatHasStencil(format));	// no stencil view for arrays yet
+	assert(!m_forceArraySrv || !DepthFormatHasStencil(format));	// no stencil view for arrays yet
 
 	auto desc{ CD3DX12_RESOURCE_DESC::Tex2D(
 		format, width, height, arraySize, 1, 1, 0, flags
@@ -110,17 +112,34 @@ void DepthBuffer::Resize(
 	UINT64 width,
 	UINT height
 ) {
+	Resize(pDevice, width, height, GetArraySize());
+}
+
+void DepthBuffer::Resize(
+	std::shared_ptr<Device> pDevice,
+	UINT64 width,
+	UINT height,
+	UINT16 arraySize
+) {
+	assert(arraySize > 0);
+	assert(arraySize == 1 || m_forceArraySrv);
+
 	auto desc{ GetDepthDesc() };
 	desc.Width = width;
 	desc.Height = height;
+	desc.DepthOrArraySize = arraySize;
 	Recreate(pDevice, desc);
 }
 
 void DepthBuffer::Clear(std::shared_ptr<CommandList> pCommandList) {
-	m_pDepthBuffer->ResourceTransition(pCommandList, D3D12_RESOURCE_STATE_DEPTH_WRITE);
 	for (UINT slice{}; slice < GetArraySize(); ++slice) {
-		m_pDepthBuffer->ClearDepthTarget(pCommandList, GetDsvCpuDescHandle(slice));
+		ClearSlice(pCommandList, slice);
 	}
+}
+
+void DepthBuffer::ClearSlice(std::shared_ptr<CommandList> pCommandList, UINT slice) {
+	m_pDepthBuffer->ResourceTransition(pCommandList, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+	m_pDepthBuffer->ClearDepthTarget(pCommandList, GetDsvCpuDescHandle(slice));
 }
 
 std::shared_ptr<TextureResource> DepthBuffer::GetTexture() const {
@@ -161,6 +180,11 @@ void DepthBuffer::CreateArraySrv(
 	m_pDepthBuffer->CreateShaderResourceView(pDevice, cpuDescHandle, &srvDesc);
 }
 
+UINT DepthBuffer::GetSrvHeapIndex() const {
+	assert(m_pSrvsRange);
+	return static_cast<UINT>(m_pSrvsRange->GetHeapIndex(static_cast<size_t>(DepthStencilSubresources::Depth)));
+}
+
 D3D12_GPU_DESCRIPTOR_HANDLE DepthBuffer::GetSrvGpuDescHandle(
 	DepthStencilSubresources subresource
 ) const {
@@ -180,6 +204,13 @@ void DepthBuffer::Recreate(
 		textureDesc.Format = DepthFormatToTypeless(desc.Format);
 	}
 
+	// A view per slice: more slices need a larger range. Not shader-visible, so the heap
+	// takes the old one back at once and the name gives a new one
+	if (m_pDsvsRange->GetCapacity() < desc.DepthOrArraySize) {
+		const std::shared_ptr<DescriptorHeap> pDsvHeap{ m_pDsvsRange->GetDescHeap() };
+		m_pDsvsRange.reset();
+		m_pDsvsRange = pDsvHeap->AllocateRange(m_name, DescRangeType::Dsv, desc.DepthOrArraySize);
+	}
 	m_pDsvsRange->FreeAll();
 
 	m_pDepthBuffer = std::make_shared<TextureResource>(
@@ -228,7 +259,7 @@ void DepthBuffer::Recreate(
 	}
 
 	const D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc{
-		DepthSrvDesc(desc.Format, desc.DepthOrArraySize, desc.DepthOrArraySize > 1)
+		DepthSrvDesc(desc.Format, desc.DepthOrArraySize, m_forceArraySrv)
 	};
 	m_pDepthBuffer->CreateShaderResourceView(
 		pDevice, m_pSrvsRange->AllocateGetCpuHandle(), &srvDesc

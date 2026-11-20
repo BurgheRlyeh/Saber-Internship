@@ -58,7 +58,8 @@ LightDesc LightSource::GetLightDesc() const {
 			settings.specularColor.z,
 			settings.specularPower
 		},
-		.params{ static_cast<float>(GetType()), 0.f, 0.f, 1.f }
+		.params{ static_cast<float>(GetType()), 0.f, 0.f, 1.f },
+		.shadow{ SHADOW_NONE, 0, 0, 0 }	// filled by the scene
 	};
 
 	FillLightDesc(light);

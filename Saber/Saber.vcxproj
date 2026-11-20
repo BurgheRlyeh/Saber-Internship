@@ -433,6 +433,7 @@
   </ItemGroup>
   <ItemGroup>
     <None Include="BlinnPhongLighting.hlsli" />
+    <None Include="ShadowMapping.hlsli" />
     <None Include="IndirectCommandUpdater.hlsli" />
     <None Include="Math.hlsli" />
     <None Include="packages.config" />

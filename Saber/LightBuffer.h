@@ -3,8 +3,8 @@
 
 #include "HlslTypesDef.h"
 
-// Per scene, across all lights
-#define SHADOW_VIEWS_MAX_COUNT 16
+// View value for lights without a shadow
+#define SHADOW_NONE 0xffffffff
 
 enum class LightType : uint {
     Point,
@@ -22,6 +22,14 @@ struct LightDesc {
     float4 specularColorAndPower;
 
     float4 params;      // x - LightType, y - 1 / range, z - spot scale, w - spot offset
+
+    uint4 shadow;       // x - first shadow view or SHADOW_NONE, y - view count
+};
+
+struct ShadowViewDesc {
+    float4 regionScaleOffset;   // xy - scale, zw - offset of the region in the map uv
+    float4 params;              // x - texel size in map uv, y - depth bias, z - normal offset, w - PCF radius
+    uint4 map;                  // x - the map array's view index in the descriptor heap, y - array slice
 };
 
 struct LightBuffer {

@@ -1,15 +1,54 @@
 #include "LightShadow.h"
 
+#include <bit>
+#include <cmath>
+#include <string>
+
 #include "imgui.h"
 
 #include "CommandList.h"
 #include "DepthBuffer.h"
 #include "DeviceContext.h"
+#include "LightSource.h"
 #include "TextureResource.h"
 
 UINT ShadowMapRegion::GetSize() const {
 	assert(pMap);
 	return size ? size : static_cast<UINT>(pMap->GetDesc().Width);
+}
+
+ShadowMapArray::ShadowMapArray(
+	const std::wstring& name,
+	std::shared_ptr<DeviceContext> pDeviceContext,
+	UINT resolution,
+	UINT16 sliceCount
+) : m_pMap(std::make_shared<DepthBuffer>(
+		name,
+		pDeviceContext,
+		resolution,
+		resolution,
+		DXGI_FORMAT_D32_FLOAT,
+		D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
+		sliceCount,
+		true	// the lighting pass reads it as an array whatever the slice count
+	)),
+	m_pSlices(std::make_shared<GrowingRangeAllocator>(sliceCount))
+{}
+
+void ShadowMapArray::Update(
+	std::shared_ptr<DeviceContext> pDeviceContext,
+	std::shared_ptr<CommandList> pCommandList
+) {
+	const size_t sliceCount{ m_pSlices->GetCapacity() };
+	if (sliceCount == m_pMap->GetArraySize()) {
+		return;
+	}
+	assert(sliceCount <= D3D12_REQ_TEXTURE2D_ARRAY_AXIS_DIMENSION);
+
+	// Frames in flight may still render into the old texture or sample it
+	pCommandList->KeepAlive(m_pMap->GetTexture());
+	const D3D12_RESOURCE_DESC desc{ m_pMap->GetDesc() };
+	m_pMap->Resize(pDeviceContext->GetDevice(), desc.Width, desc.Height, static_cast<UINT16>(sliceCount));
 }
 
 LightShadow::LightShadow(UINT16 viewCount)
@@ -18,43 +57,23 @@ LightShadow::LightShadow(UINT16 viewCount)
 	assert(viewCount > 0);
 }
 
-void LightShadow::CreateMap(std::shared_ptr<DeviceContext> pDeviceContext, const std::wstring& name) {
-	m_map = ShadowMapRegion{
-		.pMap{ std::make_shared<DepthBuffer>(
-			name,
-			pDeviceContext,
-			m_settings.resolution,
-			m_settings.resolution,
-			DXGI_FORMAT_D32_FLOAT,
-			D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
-			m_viewCount
-		) }
-	};
-	m_ownsMap = true;
-}
-
-void LightShadow::SetMap(const ShadowMapRegion& region) {
-	assert(!region.IsValid() || region.firstSlice + m_viewCount <= region.pMap->GetArraySize());
-	m_map = region;
-	m_ownsMap = false;
-}
-
-void LightShadow::ResetMap() {
-	m_map = {};
-	m_ownsMap = false;
-}
-
-void LightShadow::Update(
-	std::shared_ptr<DeviceContext> pDeviceContext,
-	std::shared_ptr<CommandList> pCommandList
-) {
-	if (!m_ownsMap || m_map.pMap->GetDesc().Width == m_settings.resolution) {
+void LightShadow::AcquireMap(const std::shared_ptr<ShadowMapArray>& pArray) {
+	if (m_map.pMap == pArray->GetMap()) {
 		return;
 	}
 
-	// Frames in flight may still sample the old texture
-	pCommandList->KeepAlive(m_map.pMap->GetTexture());
-	m_map.pMap->Resize(pDeviceContext->GetDevice(), m_settings.resolution, m_settings.resolution);
+	m_pSlices.reset();
+	m_pSlices = pArray->AllocateSlices(m_viewCount);
+	m_map = ShadowMapRegion{
+		.pMap{ pArray->GetMap() },
+		.firstSlice{ static_cast<UINT>(m_pSlices->GetFirst()) }
+	};
+}
+
+void LightShadow::AcquireViewIds(const std::shared_ptr<GrowingRangeAllocator>& pAllocator) {
+	if (!m_pViewIds) {
+		m_pViewIds = pAllocator->Allocate(m_viewCount);
+	}
 }
 
 D3D12_VIEWPORT LightShadow::GetViewport() const {
@@ -74,18 +93,55 @@ D3D12_RECT LightShadow::GetScissorRect() const {
 	};
 }
 
+void LightShadow::ComputeView(
+	const LightSource& light,
+	size_t viewId,
+	CameraBuffer& camera,
+	ShadowViewDesc& desc
+) const {
+	assert(m_map.IsValid() && viewId < m_viewCount);
+
+	const float mapTexel{ 1.f / m_map.pMap->GetDesc().Width };
+	const UINT regionSize{ m_map.GetSize() };
+
+	const StaticCamera shadowCamera{ light.GetShadowCamera(*this, viewId) };
+	const Camera::Settings& cameraSettings{ shadowCamera.GetSettings() };
+
+	// World size of one texel: anywhere in an orthographic view, at distance 1 in a
+	// perspective one. The shader multiplies by the distance to the light
+	const float worldTexel{
+		cameraSettings.projectionType == ProjectionType::Orthographic
+			? cameraSettings.orthographicViewWidth / regionSize
+			: 2.f * std::tanf(DirectX::XMConvertToRadians(cameraSettings.fov) * .5f) / regionSize
+	};
+
+	camera.Update(shadowCamera);
+	desc = ShadowViewDesc{
+		.regionScaleOffset{
+			regionSize * mapTexel, regionSize * mapTexel,
+			m_map.x * mapTexel, m_map.y * mapTexel
+		},
+		.params{
+			mapTexel,
+			m_settings.depthBias * worldTexel,
+			m_settings.normalOffset * worldTexel,
+			static_cast<float>(m_settings.pcfRadius)
+		},
+		// The array's view moves in the heap when it grows: the desc changes and is rewritten
+		.map{ m_map.pMap->GetSrvHeapIndex(), GetSlice(viewId), 0, 0 }
+	};
+}
+
 bool DrawSettings(LightShadow& shadow) {
 	bool isChanged{};
 	LightShadow::Settings& settings{ shadow.GetSettings() };
 
-	// Only a map of its own follows the setting, a shared one is sized by its owner
-	ImGui::BeginDisabled(shadow.GetMap().IsValid() && !shadow.OwnsMap());
-	int resolution{ static_cast<int>(settings.resolution) };
-	if (ImGui::SliderInt("Resolution", &resolution, 128, 4096)) {
-		settings.resolution = static_cast<UINT>(resolution);
+	// Powers of two: each resolution in use has an array of its own
+	int resolutionLog2{ static_cast<int>(std::bit_width(settings.resolution)) - 1 };
+	if (ImGui::SliderInt("Resolution", &resolutionLog2, 7, 12, std::to_string(1 << resolutionLog2).c_str())) {
+		settings.resolution = 1u << resolutionLog2;
 		isChanged = true;
 	}
-	ImGui::EndDisabled();
 
 	isChanged |= ImGui::SliderFloat("Near plane", &settings.nearPlane, .01f, 10.f, "%.2f");
 
@@ -109,17 +165,13 @@ bool DrawSettings(LightShadow& shadow) {
 		return isChanged;
 	}
 
+	// TODO: preview of the slices, the array has no Texture2D view for ImGui
 	const D3D12_RESOURCE_DESC mapDesc{ region.pMap->GetDesc() };
-	ImGui::Text("Map %llu x %u, %u slices", mapDesc.Width, mapDesc.Height, mapDesc.DepthOrArraySize);
-	// The UI samples a Texture2D, which only a single-slice map has
-	if (mapDesc.DepthOrArraySize == 1) {
-		// Reversed depth in one channel: red, brightest closest to the light
-		constexpr float PreviewSize{ 256.f };
-		ImGui::Image(
-			static_cast<ImTextureID>(region.pMap->GetSrvGpuDescHandle().ptr),
-			ImVec2{ PreviewSize, PreviewSize }
-		);
-	}
+	ImGui::Text(
+		"Slices %u-%u of %u, %llu x %u",
+		region.firstSlice, region.firstSlice + shadow.GetViewCount() - 1,
+		mapDesc.DepthOrArraySize, mapDesc.Width, mapDesc.Height
+	);
 
 	return isChanged;
 }

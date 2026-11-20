@@ -26,6 +26,7 @@ protected:
 
 	std::shared_ptr<DescRange> m_pDsvsRange{};
 	std::shared_ptr<DescRange> m_pSrvsRange{};
+	bool m_forceArraySrv{};
 
 public:
 	DepthBuffer(
@@ -35,7 +36,8 @@ public:
 		UINT height,
 		DXGI_FORMAT format = DXGI_FORMAT_D32_FLOAT,
 		D3D12_RESOURCE_FLAGS flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
-		UINT16 arraySize = 1		// shadow maps keep a slice per view
+		UINT16 arraySize = 1,
+		bool forceArraySrv = false
 	);
 	virtual ~DepthBuffer() = default;
 
@@ -44,9 +46,16 @@ public:
 		UINT64 width,
 		UINT height
 	);
+	void Resize(
+		std::shared_ptr<Device> pDevice,
+		UINT64 width,
+		UINT height,
+		UINT16 arraySize
+	);
 
 	// Every slice
 	void Clear(std::shared_ptr<CommandList> pCommandList);
+	void ClearSlice(std::shared_ptr<CommandList> pCommandList, UINT slice);
 
 	std::shared_ptr<TextureResource> GetTexture() const;
 
@@ -55,6 +64,7 @@ public:
 	UINT16 GetArraySize() const;
 
 	D3D12_CPU_DESCRIPTOR_HANDLE GetDsvCpuDescHandle(UINT slice = 0) const;
+	UINT GetSrvHeapIndex() const;
 	D3D12_GPU_DESCRIPTOR_HANDLE GetSrvGpuDescHandle(
 		DepthStencilSubresources subresource = DepthStencilSubresources::Depth
 	) const;

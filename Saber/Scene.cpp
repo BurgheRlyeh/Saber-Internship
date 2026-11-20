@@ -6,6 +6,7 @@
 
 #include "Buffer.h"
 #include "Camera.h"
+#include "IndexRange.h"
 #include "LightSource.h"
 #include "CommandList.h"
 #include "ComputeObject.h"
@@ -95,10 +96,26 @@ m_pGBuffer(pGBuffer)
     m_pLightsBuffer->CreateStorage<VectorBufferStorage<LightDesc>>();
     m_pLightsBuffer->CreateUpdater<RangeBufferUpdater<LightDesc>>();
 
+    constexpr size_t ShadowViewsCapacity{ 16 };
+
+    m_pShadowViewsBuffer = std::make_shared<Buffer<ShadowViewDesc>>(
+        m_name + L"/ShadowViewsBuffer",
+        pDeviceContext,
+        ShadowViewsCapacity,
+        GPUResource::AllocationDesc{},
+        GPUResource::ResourceDesc{
+            CD3DX12_RESOURCE_DESC::Buffer(0),
+            D3D12_RESOURCE_STATE_GENERIC_READ
+        },
+        EnumFlags<ResourceView>{ ResourceView::None }
+    );
+    m_pShadowViewsBuffer->CreateStorage<VectorBufferStorage<ShadowViewDesc>>();
+    m_pShadowViewsBuffer->CreateUpdater<RangeBufferUpdater<ShadowViewDesc>>();
+
     m_pShadowViewCB = std::make_shared<Buffer<ShadowViewCB>>(
         m_name + L"/ShadowViewCB",
         pDeviceContext,
-        SHADOW_VIEWS_MAX_COUNT,
+        ShadowViewsCapacity,
         GPUResource::AllocationDesc{},
         GPUResource::ResourceDesc{
             CD3DX12_RESOURCE_DESC::Buffer(0),
@@ -107,7 +124,9 @@ m_pGBuffer(pGBuffer)
         EnumFlags<ResourceView>{ ResourceView::None }
     );
     m_pShadowViewCB->CreateStorage<VectorBufferStorage<ShadowViewCB>>();
-    m_pShadowViewCB->CreateUpdater<WholeBufferUpdater<ShadowViewCB>>();
+    m_pShadowViewCB->CreateUpdater<RangeBufferUpdater<ShadowViewCB>>();
+
+    m_pShadowViewIds = std::make_shared<GrowingRangeAllocator>(ShadowViewsCapacity);
 
     m_pTargetTexture = std::make_shared<Texture>(
         m_name + L"/TargetTexture",
@@ -358,9 +377,11 @@ void Scene::RenderObjects(
 void Scene::ClearShadowMaps(std::shared_ptr<CommandList> pCommandList) {
     std::scoped_lock<std::mutex> lightBufferLock(m_lightBufferMutex);
 
-    // Whole maps, so a region of an atlas no light renders this frame stays empty
-    for (const auto& pMap : m_shadowMaps) {
-        pMap->Clear(pCommandList);
+    // Only the slices rendered this frame
+    for (const auto& pShadow : m_pShadows) {
+        for (size_t viewIndex{}; viewIndex < pShadow->GetViewCount(); ++viewIndex) {
+            pShadow->GetMap().pMap->ClearSlice(pCommandList, pShadow->GetSlice(viewIndex));
+        }
     }
 }
 
@@ -373,7 +394,7 @@ void Scene::RenderShadowMaps(
         return;
 
     std::scoped_lock<std::mutex> lightBufferLock(m_lightBufferMutex);
-    if (m_shadowViews.empty()) {
+    if (m_pShadows.empty()) {
         return;
     }
 
@@ -386,34 +407,42 @@ void Scene::RenderShadowMaps(
         m_pShadowViewCB->GetResource()->GetD3D12Resource()->GetGPUVirtualAddress()
     };
 
-    for (size_t viewId{}; viewId < m_shadowViews.size(); ++viewId) {
-        const ShadowRenderView& view{ m_shadowViews[viewId] };
-        const D3D12_CPU_DESCRIPTOR_HANDLE dsv{ view.pMap->GetDsvCpuDescHandle(view.slice) };
+    for (const auto& pShadow : m_pShadows) {
+        const D3D12_VIEWPORT viewport{ pShadow->GetViewport() };
+        const D3D12_RECT scissorRect{ pShadow->GetScissorRect() };
+        const IdRange& viewIds{ *pShadow->GetViewIds() };
 
-        auto commandListPrepare = [&] {
-            auto pD3D12CommandList{ pCommandList->GetD3D12CommandList() };
-            pD3D12CommandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        for (size_t viewIndex{}; viewIndex < viewIds.GetSize(); ++viewIndex) {
+            const size_t viewId{ viewIds.GetFirst() + viewIndex };
+            const D3D12_CPU_DESCRIPTOR_HANDLE dsv{
+                pShadow->GetMap().pMap->GetDsvCpuDescHandle(pShadow->GetSlice(viewIndex))
+            };
 
-            pD3D12CommandList->RSSetViewports(1, &view.viewport);
-            pD3D12CommandList->RSSetScissorRects(1, &view.scissorRect);
+            auto commandListPrepare = [&] {
+                auto pD3D12CommandList{ pCommandList->GetD3D12CommandList() };
+                pD3D12CommandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
-            // Depth only. The pipeline state still declares the G-buffer targets and
-            // runs its pixel shader; writes to unbound targets are dropped
-            pD3D12CommandList->OMSetRenderTargets(0, nullptr, FALSE, &dsv);
+                pD3D12CommandList->RSSetViewports(1, &viewport);
+                pD3D12CommandList->RSSetScissorRects(1, &scissorRect);
 
-            pD3D12CommandList->SetGraphicsRootConstantBufferView(
-                0,
-                viewCBAddress + viewId * sizeof(ShadowViewCB)
-            );
-            pD3D12CommandList->SetDescriptorHeaps(1, pDeviceContext->GetDescriptorHeap(DescRangeType::Srv)->GetD3D12DescriptorHeap().GetAddressOf());
-            if (type & RenderSubsystemType::AlphaKill) {
-                const auto& pMaterialManager{ pDeviceContext->GetMaterialManager() };
-                pD3D12CommandList->SetGraphicsRootDescriptorTable(3, pMaterialManager->GetMaterialCbvRange()->GetGpuHandle());
-                pD3D12CommandList->SetGraphicsRootDescriptorTable(4, pMaterialManager->GetMaterialSrvRange()->GetGpuHandle());
-            }
-        };
+                // Depth only. The pipeline state still declares the G-buffer targets and
+                // runs its pixel shader; writes to unbound targets are dropped
+                pD3D12CommandList->OMSetRenderTargets(0, nullptr, FALSE, &dsv);
 
-        m_pRenderSubsystems[ToId(type)]->Render(pCommandList, commandListPrepare);
+                pD3D12CommandList->SetGraphicsRootConstantBufferView(
+                    0,
+                    viewCBAddress + viewId * sizeof(ShadowViewCB)
+                );
+                pD3D12CommandList->SetDescriptorHeaps(1, pDeviceContext->GetDescriptorHeap(DescRangeType::Srv)->GetD3D12DescriptorHeap().GetAddressOf());
+                if (type & RenderSubsystemType::AlphaKill) {
+                    const auto& pMaterialManager{ pDeviceContext->GetMaterialManager() };
+                    pD3D12CommandList->SetGraphicsRootDescriptorTable(3, pMaterialManager->GetMaterialCbvRange()->GetGpuHandle());
+                    pD3D12CommandList->SetGraphicsRootDescriptorTable(4, pMaterialManager->GetMaterialSrvRange()->GetGpuHandle());
+                }
+            };
+
+            m_pRenderSubsystems[ToId(type)]->Render(pCommandList, commandListPrepare);
+        }
     }
 }
 
@@ -446,10 +475,17 @@ void Scene::RunDeferredShading(
         pCommandListCompute,
         D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER
     );
-    m_pLightsBuffer->GetResource()->ResourceTransition(
-        pCommandListCompute,
-        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
-    );
+    // Root SRVs here, the camera buffer is bound as root CBVs by the depth pass before
+    for (const std::shared_ptr<GPUResource>& pStructured : std::initializer_list<std::shared_ptr<GPUResource>>{
+        m_pLightsBuffer->GetResource(),
+        m_pShadowViewsBuffer->GetResource(),
+        m_pShadowViewCB->GetResource()
+    }) {
+        pStructured->ResourceTransition(
+            pCommandListCompute,
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+        );
+    }
     // All shader stages: the UI previews single-slice maps from a pixel shader
     for (const auto& pMap : m_shadowMaps) {
         pMap->GetTexture()->ResourceTransition(
@@ -481,6 +517,18 @@ void Scene::RunDeferredShading(
             pD3D12CommandList->SetComputeRootShaderResourceView(
                 rootParamId++,
                 m_pLightsBuffer->GetResource()->GetD3D12Resource()->GetGPUVirtualAddress()
+            );
+            pD3D12CommandList->SetComputeRootShaderResourceView(
+                rootParamId++,
+                m_pShadowViewsBuffer->GetResource()->GetD3D12Resource()->GetGPUVirtualAddress()
+            );
+            pD3D12CommandList->SetComputeRootShaderResourceView(
+                rootParamId++,
+                m_pShadowViewCB->GetResource()->GetD3D12Resource()->GetGPUVirtualAddress()
+            );
+            pD3D12CommandList->SetComputeRootDescriptorTable(
+                rootParamId++,
+                pResDescHeapManager->GetD3D12DescriptorHeap()->GetGPUDescriptorHandleForHeapStart()
             );
         }
     );
@@ -574,77 +622,93 @@ void Scene::UpdateLightBuffer(
 ) {
     std::scoped_lock<std::mutex> lock(m_lightBufferMutex);
 
+    m_pShadows.clear();
     m_shadowMaps.clear();
-    m_shadowViews.clear();
-    std::vector<ShadowViewCB> viewCBs{};
+
+    // Slices first: an array grows to fit them and its view moves in the heap with it,
+    // which the views written below refer to
+    for (const auto& pLight : m_pLights) {
+        if (std::shared_ptr<LightShadow> pShadow{ pLight->GetShadow() }) {
+            pShadow->AcquireMap(GetShadowMapArray(
+                pDeviceContext,
+                pShadow->GetSettings().resolution,
+                pShadow->GetViewCount()
+            ));
+            pShadow->AcquireViewIds(m_pShadowViewIds);
+        }
+    }
+    for (const auto& [resolution, pArray] : m_pShadowMapArrays) {
+        pArray->Update(pDeviceContext, pCommandList);
+    }
 
     m_lightBuffer.lightsCount.x = static_cast<uint32_t>(m_pLights.size());
     for (size_t lightId{}; lightId < m_pLights.size(); ++lightId) {
-        LightSource& light{ *m_pLights[lightId] };
+        const LightSource& light{ *m_pLights[lightId] };
         LightDesc lightDesc{ light.GetLightDesc() };
 
-        if (std::shared_ptr<LightShadow> pShadow{ light.GetShadow() }) {
-            if (!pShadow->GetMap().IsValid()) {
-                pShadow->CreateMap(
-                    pDeviceContext,
-                    m_name + L"/Light" + std::to_wstring(lightId) + L"/ShadowMap"
-                );
-            }
-            pShadow->Update(pDeviceContext, pCommandList);
-            AddShadowViews(light, *pShadow, viewCBs);
+        if (std::shared_ptr<LightShadow> pShadow{ m_pLights[lightId]->GetShadow() }) {
+            AddShadowViews(light, pShadow, lightDesc);
         }
 
         UpdateIfChanged(*m_pLightsBuffer, lightId, lightDesc);
     }
 
     m_pLightsBuffer->PerformUpdate(pDeviceContext, pCommandList);
-
-    if (!viewCBs.empty()) {
-        m_pShadowViewCB->UpdateAll(viewCBs.data(), viewCBs.size());
-        m_pShadowViewCB->PerformUpdate(pDeviceContext, pCommandList);
-    }
+    m_pShadowViewsBuffer->PerformUpdate(pDeviceContext, pCommandList);
+    m_pShadowViewCB->PerformUpdate(pDeviceContext, pCommandList);
 
     m_pLightCB->UpdateAll(&m_lightBuffer, 1);
     m_pLightCB->PerformUpdate(pDeviceContext, pCommandList);
 }
 
+const std::shared_ptr<ShadowMapArray>& Scene::GetShadowMapArray(
+    std::shared_ptr<DeviceContext> pDeviceContext,
+    UINT resolution,
+    UINT16 sliceCount
+) {
+    std::shared_ptr<ShadowMapArray>& pArray{ m_pShadowMapArrays[resolution] };
+    if (!pArray) {
+        pArray = std::make_shared<ShadowMapArray>(
+            m_name + L"/ShadowMaps" + std::to_wstring(resolution),
+            pDeviceContext,
+            resolution,
+            sliceCount
+        );
+    }
+    return pArray;
+}
+
 void Scene::AddShadowViews(
     const LightSource& light,
-    const LightShadow& shadow,
-    std::vector<ShadowViewCB>& viewCBs
+    const std::shared_ptr<LightShadow>& pShadow,
+    LightDesc& lightDesc
 ) {
-    const ShadowMapRegion& region{ shadow.GetMap() };
-    if (!region.IsValid()) {
-        return;
+    const std::shared_ptr<DepthBuffer>& pMap{ pShadow->GetMap().pMap };
+
+    // Shadows of one resolution share its array
+    if (std::find(m_shadowMaps.begin(), m_shadowMaps.end(), pMap) == m_shadowMaps.end()) {
+        m_shadowMaps.push_back(pMap);
     }
 
-    const size_t viewCount{ shadow.GetViewCount() };
-    if (m_shadowViews.size() + viewCount > SHADOW_VIEWS_MAX_COUNT) {
-        return;
-    }
+    const IdRange& viewIds{ *pShadow->GetViewIds() };
+    lightDesc.shadow = {
+        static_cast<uint32_t>(viewIds.GetFirst()),
+        static_cast<uint32_t>(viewIds.GetSize()),
+        0, 0
+    };
 
-    // Lights sharing an atlas share its map
-    if (std::find(m_shadowMaps.begin(), m_shadowMaps.end(), region.pMap) == m_shadowMaps.end()) {
-        m_shadowMaps.push_back(region.pMap);
-    }
-
-    const D3D12_VIEWPORT viewport{ shadow.GetViewport() };
-    const D3D12_RECT scissorRect{ shadow.GetScissorRect() };
-
-    for (size_t viewId{}; viewId < viewCount; ++viewId) {
-        const StaticCamera camera{ light.GetShadowCamera(shadow, viewId) };
-
+    // Same index in the view and camera buffers
+    for (size_t viewIndex{}; viewIndex < viewIds.GetSize(); ++viewIndex) {
         ShadowViewCB viewCB{};
-        viewCB.camera.Update(camera);
-        viewCBs.push_back(viewCB);
+        ShadowViewDesc viewDesc{};
+        pShadow->ComputeView(light, viewIndex, viewCB.camera, viewDesc);
 
-        m_shadowViews.push_back(ShadowRenderView{
-            .pMap{ region.pMap },
-            .slice{ shadow.GetSlice(viewId) },
-            .viewport{ viewport },
-            .scissorRect{ scissorRect }
-        });
+        const size_t viewId{ viewIds.GetFirst() + viewIndex };
+        UpdateIfChanged(*m_pShadowViewsBuffer, viewId, viewDesc);
+        UpdateIfChanged(*m_pShadowViewCB, viewId, viewCB);
     }
+
+    m_pShadows.push_back(pShadow);
 }
 
 // UI

@@ -1,5 +1,6 @@
 #include "BlinnPhongLighting.hlsli"
 #include "Math.hlsli"
+#include "ShadowMapping.hlsli"
 #include "MaterialCB.h"
 #include "CameraBuffer.h"
 
@@ -17,8 +18,13 @@ ConstantBuffer<MaterialCB> Materials : register(b2);
 Texture2D<float4> MaterialsTextures[] : register(t3);
 
 StructuredBuffer<LightDesc> Lights : register(t0, space1);
+StructuredBuffer<ShadowViewDesc> ShadowViews : register(t1, space1);
+StructuredBuffer<CameraBuffer> ShadowCameras : register(t2, space1);
+
+Texture2DArray<float> ShadowMaps[] : register(t3, space1);
 
 SamplerState s1 : register(s0);
+SamplerComparisonState shadowSampler : register(s1);
 
 float3 WorldPositionFromDepth(float2 uv, float depth)
 {
@@ -121,6 +127,9 @@ void main(ComputeShaderInput IN)
     float4 tbnQuat = tbn.Load(pixel);
     matrix tbnMatrix = quaternion_to_matrix(tbnQuat);
     float3 norm = mul(tbnMatrix, float4(localNorm, 0.f)).xyz;
+
+    // Shadow offsets follow the real surface, not the normal map
+    float3 geometryNorm = normalize(mul(tbnMatrix, float4(0.f, 0.f, 1.f, 0.f)).xyz);
     
     // world position
     float2 uvGlobal = float2(pixel.xy) / float2(w, h);
@@ -129,16 +138,37 @@ void main(ComputeShaderInput IN)
     float3 finalColor = ambientK * LightCB.ambientColorAndPower.w * LightCB.ambientColorAndPower.xyz * albedo;
     for (uint i = 0; i < LightCB.lightsCount.x; ++i)
     {
+        LightDesc light = Lights[i];
+
         Lighting lighting = GetLight(
-            Lights[i],
+            light,
             worldPos,
             CameraCB.cameraPosition.xyz,
             norm,
             shininess
         );
 
-        finalColor += diffuseK * lighting.diffuse * albedo;
-        finalColor += specularK * lighting.specular;
+        float shadow = 1.f;
+        if (light.shadow.x != SHADOW_NONE) {
+            uint viewId = SelectShadowView(light, worldPos);
+            ShadowViewDesc view = ShadowViews[viewId];
+
+            float3 shadowLookupPos = ShadowLookupPosition(
+                light,
+                view,
+                worldPos,
+                geometryNorm
+            );
+
+            float3 uvz;
+            if (ProjectIntoShadowView(ShadowCameras[viewId].viewProjMatrix, shadowLookupPos, uvz)) {
+                Texture2DArray<float> shadowMap = ShadowMaps[NonUniformResourceIndex(view.map.x)];
+                shadow = SampleShadowPCF(shadowMap, shadowSampler, view, uvz);
+            }
+        }
+
+        finalColor += shadow * diffuseK * lighting.diffuse * albedo;
+        finalColor += shadow * specularK * lighting.specular;
     }
     
     output[pixel.xy] = float4(finalColor, 1.f);

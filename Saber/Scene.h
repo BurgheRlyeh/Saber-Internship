@@ -3,6 +3,7 @@
 #include "Headers.h"
 
 #include <array>
+#include <map>
 #include <mutex>
 
 #include "EnumHelpers.h"
@@ -21,11 +22,13 @@ class DescriptorHeap;
 class Device;
 class DeviceContext;
 class GBuffer;
+class GrowingRangeAllocator;
 class HiDepthBuffer;
 class LightSource;
 class LightShadow;
 class MaterialManager;
 class RenderObject;
+class ShadowMapArray;
 template <IndirectCommandConcept IndirectCommand>
 class RenderSubsystem;
 class Texture;
@@ -50,26 +53,28 @@ class Scene {
     std::shared_ptr<Buffer<LightBuffer>> m_pLightCB{};
     std::mutex m_lightBufferMutex{};
 
-    // Bound by the lighting pass as a root SRV, grows with the scene. A source is at its
-    // index in m_pLights and is written only when it changes
+    // Lights and its shadows data. Both grows with the scene
     std::shared_ptr<Buffer<LightDesc>> m_pLightsBuffer{};
+    std::shared_ptr<Buffer<ShadowViewDesc>> m_pShadowViewsBuffer{};
 
     // One element per shadow view, 256-aligned so each one binds as a root CBV
     struct alignas(D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT) ShadowViewCB {
         CameraBuffer camera;
     };
+    // The lighting pass reads the buffer as a CameraBuffer structured buffer: the strides match
+    static_assert(sizeof(ShadowViewCB) == sizeof(CameraBuffer));
     std::shared_ptr<Buffer<ShadowViewCB>> m_pShadowViewCB{};
 
-    struct ShadowRenderView {
-        std::shared_ptr<DepthBuffer> pMap{};
-        UINT slice{};
-        D3D12_VIEWPORT viewport{};
-        D3D12_RECT scissorRect{};
-    };
+    // A shadow keeps its range of views in the view and camera buffers while it lives.
+    // Elements are written only when they change
+    std::shared_ptr<GrowingRangeAllocator> m_pShadowViewIds{};
 
+    std::map<UINT, std::shared_ptr<ShadowMapArray>> m_pShadowMapArrays{};
+
+    // This frame's shadows, the ones RenderShadowMaps renders, and their distinct arrays.
     // Rebuilt with the light buffer every frame, under its mutex
+    std::vector<std::shared_ptr<LightShadow>> m_pShadows{};
     std::vector<std::shared_ptr<DepthBuffer>> m_shadowMaps{};
-    std::vector<ShadowRenderView> m_shadowViews{};
 
     std::array<
         std::shared_ptr<RenderSubsystem<ConstMesh4IndirectCommand>>,
@@ -200,10 +205,17 @@ private:
         std::shared_ptr<CommandList> pCommandList
     );
 
+    const std::shared_ptr<ShadowMapArray>& GetShadowMapArray(
+        std::shared_ptr<DeviceContext> pDeviceContext,
+        UINT resolution,
+        UINT16 sliceCount
+    );
+
+    // Writes the shadow's views into its range of the view buffers
     void AddShadowViews(
         const LightSource& light,
-        const LightShadow& shadow,
-        std::vector<ShadowViewCB>& viewCBs
+        const std::shared_ptr<LightShadow>& pShadow,
+        LightDesc& lightDesc
     );
 
 public:
