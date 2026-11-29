@@ -220,6 +220,7 @@
     <ClInclude Include="..\utils\imgui\backends\imgui_impl_win32.h" />
     <ClInclude Include="..\utils\imgui\backends\imgui_impl_dx12.h" />
     <ClInclude Include="RenderSubsystem.h" />
+    <ClInclude Include="RenderSubsystemTypes.h" />
     <ClInclude Include="Resource.h" />
     <ClInclude Include="Resources.h" />
     <ClInclude Include="ResourceStateTracker.h" />

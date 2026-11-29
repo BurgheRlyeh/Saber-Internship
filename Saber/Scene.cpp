@@ -366,12 +366,22 @@ std::shared_ptr<LightSource> Scene::GetLight(size_t lightId) {
     return lightId < m_pLights.size() ? m_pLights[lightId] : nullptr;
 }
 
-void Scene::AddObject(
+RenderObjectHandle Scene::AddObject(
     const EnumFlags<RenderSubsystemType> type,
     std::shared_ptr<RenderObject> pObject
 ) const {
-    m_pRenderSubsystems[ToId(type)]->Add(pObject);
+    const RenderObjectIdType id{ m_pRenderSubsystems[ToId(type)]->Add(pObject) };
+    if (id == InvalidRenderObjectId) {
+        return {};
+    }
+    return RenderObjectHandle{ type, id };
 }
+
+void Scene::UpdateObjectMatrix(RenderObjectHandle handle, const DirectX::XMMATRIX& modelMatrix) const {
+    assert(handle.IsValid());
+    m_pRenderSubsystems[ToId(handle.type)]->UpdateModelMatrix(handle.id, modelMatrix);
+}
+
 void Scene::RenderObjects(
     const EnumFlags<RenderSubsystemType> type,
     std::shared_ptr<DeviceContext> pDeviceContext,

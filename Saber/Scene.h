@@ -6,11 +6,11 @@
 #include <map>
 #include <mutex>
 
-#include "EnumHelpers.h"
 #include "DynamicUploadRingBuffer.h"
 #include "IndirectCommand.h"
 #include "LightBuffer.h"
 #include "CameraBuffer.h"
+#include "RenderSubsystemTypes.h"
 
 template <typename T>
 class Buffer;
@@ -33,14 +33,6 @@ class ShadowMapArray;
 template <IndirectCommandConcept IndirectCommand>
 class RenderSubsystem;
 class Texture;
-
-enum class RenderSubsystemType : size_t {
-    Default     = 0 << 0,
-    Dynamic     = 1 << 0,
-    AlphaKill   = 1 << 1,
-    Count       = 1 << 2
-};
-ENABLE_ENUM_FLAGS(RenderSubsystemType);
 
 class Scene {
     std::wstring m_name{};
@@ -154,10 +146,12 @@ public:
     size_t GetLightCount();
     std::shared_ptr<LightSource> GetLight(size_t lightId);
 
-    void AddObject(
+    // An invalid handle when the subsystem is full
+    RenderObjectHandle AddObject(
         const EnumFlags<RenderSubsystemType> type,
         std::shared_ptr<RenderObject> pObject
     ) const;
+    void UpdateObjectMatrix(RenderObjectHandle handle, const DirectX::XMMATRIX& modelMatrix) const;
     void RenderObjects(
         const EnumFlags<RenderSubsystemType> type,
         std::shared_ptr<DeviceContext> pDeviceContext,

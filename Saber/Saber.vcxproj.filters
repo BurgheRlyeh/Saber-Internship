@@ -159,6 +159,9 @@
     <ClInclude Include="RenderSubsystem.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="RenderSubsystemTypes.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="CppHlslTypesRedefine.h">
       <Filter>Common Files</Filter>
     </ClInclude>
