@@ -60,22 +60,22 @@ public:
 		return true;
 	}
 
-	void Render(
-		std::shared_ptr<CommandList> pCommandList,
-		const std::function<void()>& commandListPrepare,
-		bool offset = false
-	) {
+	bool Bind(std::shared_ptr<CommandList> pCommandList) {
 		std::scoped_lock<std::mutex> lock(m_objectsMutex);
 		if (m_objects.empty()) {
-			return;
+			return false;
 		}
 		m_objects.front()->SetPipelineStateAndRootSignature(pCommandList);
-		commandListPrepare();
 		m_pModelBuffers->GetResource()->ResourceTransition(pCommandList, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
 		pCommandList->GetD3D12CommandList()->SetGraphicsRootShaderResourceView(
 			2,
 			m_pModelBuffers->GetResource()->GetD3D12Resource()->GetGPUVirtualAddress()
 		);
+		return true;
+	}
+
+	void Render(std::shared_ptr<CommandList> pCommandList) {
+		std::scoped_lock<std::mutex> lock(m_objectsMutex);
 		m_pIndirectCommandBuffer->Execute(pCommandList, m_objects.size());
 	}
 

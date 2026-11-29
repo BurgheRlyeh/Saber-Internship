@@ -211,6 +211,14 @@ private:
         UINT16 sliceCount
     );
 
+    // What every draw of the subsystem shares, after its Bind: topology, the descriptor heap
+    // and the material tables of the alpha-killed ones
+    void SetSubsystemState(
+        const EnumFlags<RenderSubsystemType> type,
+        std::shared_ptr<DeviceContext> pDeviceContext,
+        std::shared_ptr<CommandList> pCommandList
+    ) const;
+
     // Writes the shadow's views into its range of the view buffers
     void AddShadowViews(
         const LightSource& light,

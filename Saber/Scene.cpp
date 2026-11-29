@@ -339,39 +339,32 @@ void Scene::RenderObjects(
         D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER
     );
 
-    auto commandListPrepare = [&] {
-        auto pD3D12CommandList{ pCommandList->GetD3D12CommandList() };
-        pD3D12CommandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-
-        pD3D12CommandList->RSSetViewports(1, &viewport);
-        pD3D12CommandList->RSSetScissorRects(1, &scissorRect);
-
-        std::shared_ptr<Texture> rts{ m_pGBuffer ? m_pGBuffer : m_pTargetTexture };
-        std::vector<D3D12_CPU_DESCRIPTOR_HANDLE> rtvs{ rts->GetRtvs() };
-        pD3D12CommandList->OMSetRenderTargets(
-            static_cast<UINT>(rtvs.size()),
-            rtvs.data(),
-            FALSE,
-            &m_pDepthBuffer->GetDsvCpuDescHandle()
-        );
-
-        pD3D12CommandList->SetGraphicsRootConstantBufferView(
-            0,
-            m_pCameraCB->GetResource()->GetD3D12Resource()->GetGPUVirtualAddress()
-        );
-        pD3D12CommandList->SetDescriptorHeaps(1, pDeviceContext->GetDescriptorHeap(DescRangeType::Srv)->GetD3D12DescriptorHeap().GetAddressOf());
-        if (type & RenderSubsystemType::AlphaKill) {
-            const auto& pMaterialManager{ pDeviceContext->GetMaterialManager() };
-            pD3D12CommandList->SetGraphicsRootDescriptorTable(3, pMaterialManager->GetMaterialCbvRange()->GetGpuHandle());
-            pD3D12CommandList->SetGraphicsRootDescriptorTable(4, pMaterialManager->GetMaterialSrvRange()->GetGpuHandle());
-        }
-        };
-
     std::scoped_lock<std::mutex> cameraBufferLock(m_cameraBufferMutex);
-    m_pRenderSubsystems[ToId(type)]->Render(
-        pCommandList,
-        commandListPrepare
+    const auto& pSubsystem{ m_pRenderSubsystems[ToId(type)] };
+    if (!pSubsystem->Bind(pCommandList)) {
+        return;
+    }
+    SetSubsystemState(type, pDeviceContext, pCommandList);
+
+    auto pD3D12CommandList{ pCommandList->GetD3D12CommandList() };
+    pD3D12CommandList->RSSetViewports(1, &viewport);
+    pD3D12CommandList->RSSetScissorRects(1, &scissorRect);
+
+    std::shared_ptr<Texture> rts{ m_pGBuffer ? m_pGBuffer : m_pTargetTexture };
+    std::vector<D3D12_CPU_DESCRIPTOR_HANDLE> rtvs{ rts->GetRtvs() };
+    pD3D12CommandList->OMSetRenderTargets(
+        static_cast<UINT>(rtvs.size()),
+        rtvs.data(),
+        FALSE,
+        &m_pDepthBuffer->GetDsvCpuDescHandle()
     );
+
+    pD3D12CommandList->SetGraphicsRootConstantBufferView(
+        0,
+        m_pCameraCB->GetResource()->GetD3D12Resource()->GetGPUVirtualAddress()
+    );
+
+    pSubsystem->Render(pCommandList);
 }
 
 void Scene::ClearShadowMaps(std::shared_ptr<CommandList> pCommandList) {
@@ -403,46 +396,60 @@ void Scene::RenderShadowMaps(
         D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER
     );
 
+    const auto& pSubsystem{ m_pRenderSubsystems[ToId(type)] };
+    if (!pSubsystem->Bind(pCommandList)) {
+        return;
+    }
+    SetSubsystemState(type, pDeviceContext, pCommandList);
+
     const D3D12_GPU_VIRTUAL_ADDRESS viewCBAddress{
         m_pShadowViewCB->GetResource()->GetD3D12Resource()->GetGPUVirtualAddress()
     };
 
+    // Only what differs between the views, the rest stays
+    auto pD3D12CommandList{ pCommandList->GetD3D12CommandList() };
     for (const auto& pShadow : m_pShadows) {
         const D3D12_VIEWPORT viewport{ pShadow->GetViewport() };
         const D3D12_RECT scissorRect{ pShadow->GetScissorRect() };
-        const IdRange& viewIds{ *pShadow->GetViewIds() };
+        pD3D12CommandList->RSSetViewports(1, &viewport);
+        pD3D12CommandList->RSSetScissorRects(1, &scissorRect);
 
+        const IdRange& viewIds{ *pShadow->GetViewIds() };
         for (size_t viewIndex{}; viewIndex < viewIds.GetSize(); ++viewIndex) {
-            const size_t viewId{ viewIds.GetFirst() + viewIndex };
+            // Depth only. The pipeline state still declares the G-buffer targets and
+            // runs its pixel shader; writes to unbound targets are dropped
             const D3D12_CPU_DESCRIPTOR_HANDLE dsv{
                 pShadow->GetMap().pMap->GetDsvCpuDescHandle(pShadow->GetSlice(viewIndex))
             };
+            pD3D12CommandList->OMSetRenderTargets(0, nullptr, FALSE, &dsv);
 
-            auto commandListPrepare = [&] {
-                auto pD3D12CommandList{ pCommandList->GetD3D12CommandList() };
-                pD3D12CommandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            const size_t viewId{ viewIds.GetFirst() + viewIndex };
+            pD3D12CommandList->SetGraphicsRootConstantBufferView(
+                0,
+                viewCBAddress + viewId * sizeof(ShadowViewCB)
+            );
 
-                pD3D12CommandList->RSSetViewports(1, &viewport);
-                pD3D12CommandList->RSSetScissorRects(1, &scissorRect);
-
-                // Depth only. The pipeline state still declares the G-buffer targets and
-                // runs its pixel shader; writes to unbound targets are dropped
-                pD3D12CommandList->OMSetRenderTargets(0, nullptr, FALSE, &dsv);
-
-                pD3D12CommandList->SetGraphicsRootConstantBufferView(
-                    0,
-                    viewCBAddress + viewId * sizeof(ShadowViewCB)
-                );
-                pD3D12CommandList->SetDescriptorHeaps(1, pDeviceContext->GetDescriptorHeap(DescRangeType::Srv)->GetD3D12DescriptorHeap().GetAddressOf());
-                if (type & RenderSubsystemType::AlphaKill) {
-                    const auto& pMaterialManager{ pDeviceContext->GetMaterialManager() };
-                    pD3D12CommandList->SetGraphicsRootDescriptorTable(3, pMaterialManager->GetMaterialCbvRange()->GetGpuHandle());
-                    pD3D12CommandList->SetGraphicsRootDescriptorTable(4, pMaterialManager->GetMaterialSrvRange()->GetGpuHandle());
-                }
-            };
-
-            m_pRenderSubsystems[ToId(type)]->Render(pCommandList, commandListPrepare);
+            pSubsystem->Render(pCommandList);
         }
+    }
+}
+
+void Scene::SetSubsystemState(
+    const EnumFlags<RenderSubsystemType> type,
+    std::shared_ptr<DeviceContext> pDeviceContext,
+    std::shared_ptr<CommandList> pCommandList
+) const {
+    auto pD3D12CommandList{ pCommandList->GetD3D12CommandList() };
+    pD3D12CommandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    pD3D12CommandList->SetDescriptorHeaps(
+        1,
+        pDeviceContext->GetDescriptorHeap(DescRangeType::Srv)->GetD3D12DescriptorHeap().GetAddressOf()
+    );
+
+    if (type & RenderSubsystemType::AlphaKill) {
+        const auto& pMaterialManager{ pDeviceContext->GetMaterialManager() };
+        pD3D12CommandList->SetGraphicsRootDescriptorTable(3, pMaterialManager->GetMaterialCbvRange()->GetGpuHandle());
+        pD3D12CommandList->SetGraphicsRootDescriptorTable(4, pMaterialManager->GetMaterialSrvRange()->GetGpuHandle());
     }
 }
 
