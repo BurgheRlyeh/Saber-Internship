@@ -31,6 +31,8 @@ class DeviceContext {
 
 	std::shared_ptr<CommandListManager> m_pCommandListMgr{};
 
+	std::shared_ptr<GPUResource> m_pCounterResetter{};
+
 	std::shared_ptr<DescriptorHeapManager> m_pDescHeapManager{};
 
 	// Atlases
@@ -60,6 +62,10 @@ public:
 		return m_pCommandListMgr;
 	}
 	std::shared_ptr<CommandQueue> GetCommandQueue(CommandQueueType type = CommandQueueType::Direct) const;
+
+	const std::shared_ptr<GPUResource>& GetCounterResetter() const {
+		return m_pCounterResetter;
+	}
 
 	std::shared_ptr<DescriptorHeap> GetDescriptorHeap(DescRangeType descRangeType) const {
 		return m_pDescHeapManager->GetDescHeap(descRangeType);
@@ -101,4 +107,6 @@ public:
 
 private:
 	static void SetInfoQueueFilter(Microsoft::WRL::ComPtr<D3D12Device>& pDevice);
+
+	void CreateCounterResetter();
 };

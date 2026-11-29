@@ -43,7 +43,6 @@ Renderer::Renderer(std::shared_ptr<JobSystem<>> pJobSystem, uint8_t backBuffersC
 Renderer::~Renderer() {
     Flush();
     m_pUI.reset();
-    GPUResource::DestroyCounterResetter();
     m_pBackBuffersDescHeapRange.reset();
     m_pScenes.clear();
     m_pGBuffers.clear();

@@ -2,8 +2,10 @@
 
 #include "Device.h"
 #include "CommandQueue.h"
+#include "CommandList.h"
 #include "CommandListManager.h"
 #include "DescriptorHeapManager.h"
+#include "GPUResource.h"
 #include "MaterialManager.h"
 #include "PSOLibrary.h"
 
@@ -25,14 +27,7 @@ DeviceContext::DeviceContext(
 #endif
 
 	m_pCommandListMgr = std::make_shared<CommandListManager>(m_pDevice);
-
-	// todo: make CounterResetter part of DeviceContext
-	//GPUResource::InitCounterResetter(
-	//	m_pDevice,
-	//	m_pAllocator,
-	//	m_pCommandQueueCopy,
-	//	m_pCommandQueueDirect
-	//);
+	CreateCounterResetter();
 
 	m_pDescHeapManager = std::make_shared<DescriptorHeapManager>(
 		m_name + L"/DescriptorHeapManager",
@@ -136,4 +131,30 @@ void DeviceContext::SetInfoQueueFilter(Microsoft::WRL::ComPtr<D3D12Device>& pDev
 	};
 
 	ThrowIfFailed(pInfoQueue->PushStorageFilter(&NewFilter));
+}
+
+void DeviceContext::CreateCounterResetter() {
+	m_pCounterResetter = std::make_shared<GPUResource>(
+		m_name + L"/CounterResetter",
+		m_pDevice,
+		GPUResource::AllocationDesc{ D3D12_HEAP_TYPE_DEFAULT },
+		GPUResource::ResourceDesc{ CD3DX12_RESOURCE_DESC::Buffer(sizeof(UINT)) }
+	);
+
+	UINT zero{};
+	D3D12_SUBRESOURCE_DATA subresData{
+		.pData{ &zero },
+		.RowPitch{ sizeof(UINT) },
+		.SlicePitch{ sizeof(UINT) }
+	};
+
+	std::shared_ptr<CommandList> pCommandList{ m_pCommandListMgr->GetCommandList() };
+	std::shared_ptr<GPUResource> pIntermediate{ m_pCounterResetter->CreateIntermediate(m_pDevice) };
+
+	m_pCounterResetter->ResourceTransition(pCommandList, D3D12_RESOURCE_STATE_COPY_DEST);
+	m_pCounterResetter->UpdateSubresources(pCommandList, pIntermediate, &subresData);
+	pCommandList->KeepAlive(pIntermediate);
+	m_pCounterResetter->ResourceTransition(pCommandList, D3D12_RESOURCE_STATE_COPY_SOURCE);
+
+	m_pCommandListMgr->ExecuteCommandListImmediately(pCommandList);
 }

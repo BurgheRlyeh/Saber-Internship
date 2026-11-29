@@ -8,7 +8,6 @@
 #include "DeviceContext.h"
 #include "ResourceStateTracker.h"
 
-std::shared_ptr<GPUResource> GPUResource::pCounterResetter = nullptr;
 
 GPUResource::GPUResource(
 	const std::wstring& name,
@@ -317,62 +316,15 @@ void GPUResource::CreateResource(
 	ResourceStateTracker::AddGlobalResourceState(*this, resDesc.resInitState);
 }
 
-// CounterResetter related methods
-void GPUResource::InitCounterResetter(
-	std::shared_ptr<DeviceContext> pDeviceContext,
-	std::shared_ptr<CommandList> pCommandList
-) {
-	if (pCounterResetter) {
-		return;
-	}
-
-	pCounterResetter = std::make_shared<GPUResource>(
-		L"GPUResource/CounterResetter",
-		pDeviceContext->GetDevice(),
-		AllocationDesc{ D3D12_HEAP_TYPE_DEFAULT },
-		ResourceDesc{ CD3DX12_RESOURCE_DESC::Buffer(sizeof(UINT)) }
-	);
-
-	UINT zero{};
-	D3D12_SUBRESOURCE_DATA subresData{
-		.pData{ &zero },
-		.RowPitch{ sizeof(UINT) },
-		.SlicePitch{ subresData.RowPitch }
-	};
-
-	std::shared_ptr<GPUResource> pIntermediate{
-		pCounterResetter->CreateIntermediate(pDeviceContext->GetDevice())
-	};
-
-	// The first transition of a resource within a command list is resolved at
-	// submit time and lands before everything else in it, so without this the
-	// transition to COPY_SOURCE below would end up before the upload
-	pCounterResetter->ResourceTransition(pCommandList, D3D12_RESOURCE_STATE_COPY_DEST);
-
-	pCounterResetter->UpdateSubresources(
-		pCommandList,
-		pIntermediate,
-		&subresData
-	);
-	pCommandList->KeepAlive(pIntermediate);
-
-	pCounterResetter->ResourceTransition(pCommandList, D3D12_RESOURCE_STATE_COPY_SOURCE);
-}
-
-void GPUResource::DestroyCounterResetter() {
-	pCounterResetter.reset();
-}
-
 void GPUResource::ResetCounter(
 	std::shared_ptr<CommandList> pCommandList,
+	const GPUResource& counterResetter,
 	uint64_t counterOffset
 ) const {
-	assert(pCounterResetter);
-
 	pCommandList->GetD3D12CommandList()->CopyBufferRegion(
 		GetD3D12Resource().Get(),
 		counterOffset,
-		pCounterResetter->GetD3D12Resource().Get(),
+		counterResetter.GetD3D12Resource().Get(),
 		0,
 		sizeof(UINT)
 	);

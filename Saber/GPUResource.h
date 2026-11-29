@@ -52,8 +52,6 @@ constexpr ResourceView FromId<ResourceView>(std::underlying_type_t<ResourceView>
 
 // GPUResource class
 class GPUResource {
-	static std::shared_ptr<GPUResource> pCounterResetter;
-
 	Microsoft::WRL::ComPtr<D3D12MA::Allocation> m_pAllocation{};
 
 protected:
@@ -202,14 +200,10 @@ public:
 		uint8_t stencil = 0
 	);
 
-	// CounterResetter related methods
-	static void InitCounterResetter(
-		std::shared_ptr<DeviceContext> pDevice,
-		std::shared_ptr<CommandList> pCommandList
-	);
-	static void DestroyCounterResetter();
+	// Zeroes the UAV counter at the offset
 	void ResetCounter(
 		std::shared_ptr<CommandList> pCommandList,
+		const GPUResource& counterResetter,
 		uint64_t counterOffset
 	) const;
 };
