@@ -16,6 +16,7 @@ template <typename T>
 class Buffer;
 class Camera;
 class CommandList;
+class FlyCamera;
 class ComputeObject;
 class DepthBuffer;
 class DescriptorHeap;
@@ -84,6 +85,8 @@ class Scene {
     std::vector<std::shared_ptr<Camera>> m_pCameras{};
     std::mutex m_camerasMutex{};
     std::atomic<bool> m_isUpdateCamera{};
+    std::shared_ptr<FlyCamera> m_pDebugCamera{};
+    std::atomic<bool> m_isDebugCameraActive{};
     size_t m_currCameraId{};
 
     std::atomic<bool> m_isSceneReady{};
@@ -140,6 +143,7 @@ public:
     bool SetCurrentCamera(size_t cameraId);
     void NextCamera();
     void SwitchCameraProjection();
+    void SwitchDebugCamera();
 
     void SetAmbientLight(
         const DirectX::XMFLOAT3& color,

@@ -292,6 +292,10 @@ void Renderer::SwitchCameraProjection() {
     m_isSwitchCameraProjection.store(true);
 }
 
+void Renderer::SwitchDebugCamera() {
+    m_isSwitchDebugCamera.store(true);
+}
+
 inline void Renderer::RenderLoop() {
     while (!m_isInitialized) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -311,6 +315,10 @@ inline void Renderer::RenderLoop() {
         if (m_isSwitchCameraProjection.load()) {
             m_pScenes[m_currSceneId]->SwitchCameraProjection();
             m_isSwitchCameraProjection.store(false);
+        }
+        if (m_isSwitchDebugCamera.load()) {
+            m_pScenes[m_currSceneId]->SwitchDebugCamera();
+            m_isSwitchDebugCamera.store(false);
         }
 
         Update();

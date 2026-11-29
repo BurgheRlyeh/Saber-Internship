@@ -1,6 +1,7 @@
 #include "Scene.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <functional>
 
@@ -63,6 +64,9 @@ m_pGBuffer(pGBuffer)
     );
     m_pCameraCB->CreateStorage<WholeBufferStorage<CameraBuffer>>();
     m_pCameraCB->CreateUpdater<WholeBufferUpdater<CameraBuffer>>();
+
+    m_pDebugCamera = std::make_shared<FlyCamera>();
+    m_pDebugCamera->GetSettings().speed = 20.f;
 
     m_lightBuffer.SetAmbientLight({ .5f, .5f, .5f }, 1.f);
     m_pLightCB = std::make_shared<Buffer<LightBuffer>>(
@@ -230,10 +234,16 @@ void Scene::UpdateCamerasAspectRatio(float aspectRatio) {
     for (auto& camera : m_pCameras) {
         camera->SetAspectRatio(aspectRatio);
     }
+    m_pDebugCamera->SetAspectRatio(aspectRatio);
 }
 
 bool Scene::MoveCamera(float forwardCoef, float rightCoef) {
     std::scoped_lock<std::mutex> lock(m_camerasMutex);
+    if (m_isDebugCameraActive.load()) {
+        m_pDebugCamera->Move(forwardCoef, rightCoef, 0.f);
+        return true;
+    }
+
     DynamicCamera* pDynamicCamera{ dynamic_cast<DynamicCamera*>(m_pCameras.at(m_currCameraId).get()) };
     if (!pDynamicCamera) {
         return false;
@@ -247,6 +257,11 @@ bool Scene::MoveCamera(float forwardCoef, float rightCoef) {
 
 bool Scene::RotateCamera(float deltaTheta, float deltaPhi) {
     std::scoped_lock<std::mutex> lock(m_camerasMutex);
+    if (m_isDebugCameraActive.load()) {
+        m_pDebugCamera->Rotate(deltaTheta, deltaPhi);
+        return true;
+    }
+
     DynamicCamera* pDynamicCamera{ dynamic_cast<DynamicCamera*>(m_pCameras.at(m_currCameraId).get()) };
     if (!pDynamicCamera) {
         return false;
@@ -258,6 +273,11 @@ bool Scene::RotateCamera(float deltaTheta, float deltaPhi) {
 }
 
 bool Scene::ZoomCamera(float delta) {
+    // A fly camera has nothing to zoom
+    if (m_isDebugCameraActive.load()) {
+        return false;
+    }
+
     std::scoped_lock<std::mutex> lock(m_camerasMutex);
     OrbitCamera* pOrbitCamera{ dynamic_cast<OrbitCamera*>(m_pCameras.at(m_currCameraId).get()) };
     if (!pOrbitCamera) {
@@ -289,6 +309,34 @@ void Scene::SwitchCameraProjection() {
     std::unique_lock<std::mutex> lock(m_camerasMutex);
     ProjectionType& projectionType{ m_pCameras.at(m_currCameraId)->GetSettings().projectionType };
     projectionType = static_cast<ProjectionType>(!static_cast<size_t>(projectionType));
+}
+
+void Scene::SwitchDebugCamera() {
+    std::scoped_lock<std::mutex> lock(m_camerasMutex);
+
+    const bool isActive{ !m_isDebugCameraActive.load() };
+    m_isDebugCameraActive.store(isActive);
+    if (!isActive || m_pCameras.empty()) {
+        return;
+    }
+
+    // Looks where the current camera does, from a step behind it: the view stays the same
+    // scene, and the step back shows the switch happened
+    constexpr float StepBack{ 3.f };
+
+    const Camera& camera{ *m_pCameras.at(m_currCameraId) };
+    DirectX::XMFLOAT3 direction{ camera.GetViewDirection() };
+    const DirectX::XMVECTOR directionVec{ DirectX::XMVector3Normalize(DirectX::XMLoadFloat3(&direction)) };
+    DirectX::XMStoreFloat3(&direction, directionVec);
+
+    const DirectX::XMFLOAT3 cameraPosition{ camera.GetPosition() };
+    FlyCamera::Settings& settings{ m_pDebugCamera->GetSettings() };
+    DirectX::XMStoreFloat3(&settings.position, DirectX::XMVectorSubtract(
+        DirectX::XMLoadFloat3(&cameraPosition),
+        DirectX::XMVectorScale(directionVec, StepBack)
+    ));
+    settings.yaw = std::atan2f(direction.x, direction.z);
+    settings.pitch = std::asinf(std::clamp(direction.y, -1.f, 1.f));
 }
 
 void Scene::SetAmbientLight(
@@ -584,6 +632,13 @@ void Scene::RenderPostProcessing(
 
 bool Scene::UpdateCamera(float deltaTime) {
     std::scoped_lock<std::mutex> lock(m_camerasMutex);
+
+    // Every frame, not only after an input: a fly camera coasts to a stop
+    if (m_isDebugCameraActive.load()) {
+        m_pDebugCamera->Update(deltaTime);
+        return true;
+    }
+
     if (!m_isUpdateCamera.load()) {
         return false;
     }
@@ -603,7 +658,12 @@ void Scene::UpdateCameraBuffer(
 ) {
     std::unique_lock<std::mutex> camerasMutexLock(m_camerasMutex);
 
-    std::shared_ptr<Camera> pCamera{ m_pCameras.at(m_currCameraId) };
+    // The one place that follows the debug camera
+    std::shared_ptr<Camera> pCamera{
+        m_isDebugCameraActive.load()
+            ? std::static_pointer_cast<Camera>(m_pDebugCamera)
+            : m_pCameras.at(m_currCameraId)
+    };
     DirectX::XMFLOAT3 cameraPosition{ pCamera->GetPosition() };
 
     std::unique_lock<std::mutex> cameraBufferLock(m_cameraBufferMutex);
@@ -730,6 +790,29 @@ void Scene::DrawSettingsUI() {
             return;
         }
         DrawSettings(*m_pCameras.at(m_currCameraId));
+    }
+
+    // Debug camera
+    {
+        if (ImGui::Begin("Debug Camera")) {
+            bool isActive{ m_isDebugCameraActive.load() };
+            if (ImGui::Checkbox("Fly around (F)", &isActive)) {
+                SwitchDebugCamera();
+            }
+
+            if (m_isDebugCameraActive.load()) {
+                ImGui::TextUnformatted("Shadows follow the current camera");
+                if (ImGui::Button("Snap to current camera")) {
+                    // Switching on starts there: off and on again
+                    SwitchDebugCamera();
+                    SwitchDebugCamera();
+                }
+
+                std::scoped_lock<std::mutex> lock(m_camerasMutex);
+                DrawSettings(m_pDebugCamera->GetSettings());
+            }
+        }
+        ImGui::End();
     }
 
 	// Light settings
