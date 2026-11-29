@@ -323,12 +323,23 @@ void GPUResource::ResetCounter(
 	const GPUResource& counterResetter,
 	uint64_t counterOffset
 ) const {
+	ResetRange(pCommandList, counterResetter, counterOffset, sizeof(UINT));
+}
+
+void GPUResource::ResetRange(
+	std::shared_ptr<CommandList> pCommandList,
+	const GPUResource& counterResetter,
+	uint64_t offset,
+	uint64_t size
+) const {
+	assert(size <= counterResetter.GetResourceDesc().Width);
+
 	pCommandList->GetD3D12CommandList()->CopyBufferRegion(
 		GetD3D12Resource().Get(),
-		counterOffset,
+		offset,
 		counterResetter.GetD3D12Resource().Get(),
 		0,
-		sizeof(UINT)
+		size
 	);
 }
 

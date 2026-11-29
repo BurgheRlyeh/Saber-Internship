@@ -208,6 +208,13 @@ public:
 		const GPUResource& counterResetter,
 		uint64_t counterOffset
 	) const;
+	// Zeroes size bytes at the offset, at most the size of the counter resetter
+	void ResetRange(
+		std::shared_ptr<CommandList> pCommandList,
+		const GPUResource& counterResetter,
+		uint64_t offset,
+		uint64_t size
+	) const;
 };
 
 // Helper functions

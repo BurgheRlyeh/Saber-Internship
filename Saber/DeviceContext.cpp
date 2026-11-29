@@ -138,14 +138,14 @@ void DeviceContext::CreateCounterResetter() {
 		m_name + L"/CounterResetter",
 		m_pDevice,
 		GPUResource::AllocationDesc{ D3D12_HEAP_TYPE_DEFAULT },
-		GPUResource::ResourceDesc{ CD3DX12_RESOURCE_DESC::Buffer(sizeof(UINT)) }
+		GPUResource::ResourceDesc{ CD3DX12_RESOURCE_DESC::Buffer(CounterResetterSize) }
 	);
 
-	UINT zero{};
+	const std::array<uint8_t, CounterResetterSize> zeroes{};
 	D3D12_SUBRESOURCE_DATA subresData{
-		.pData{ &zero },
-		.RowPitch{ sizeof(UINT) },
-		.SlicePitch{ sizeof(UINT) }
+		.pData{ zeroes.data() },
+		.RowPitch{ CounterResetterSize },
+		.SlicePitch{ CounterResetterSize }
 	};
 
 	std::shared_ptr<CommandList> pCommandList{ m_pCommandListMgr->GetCommandList() };

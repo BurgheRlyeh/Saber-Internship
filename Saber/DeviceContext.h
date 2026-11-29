@@ -63,6 +63,8 @@ public:
 	}
 	std::shared_ptr<CommandQueue> GetCommandQueue(CommandQueueType type = CommandQueueType::Direct) const;
 
+	// The counter resetter holds a block of zeroes, so it resets more than a single counter
+	static constexpr uint64_t CounterResetterSize{ 256 };
 	const std::shared_ptr<GPUResource>& GetCounterResetter() const {
 		return m_pCounterResetter;
 	}
