@@ -10,9 +10,14 @@
 struct CameraBuffer {
     matrix viewProjMatrix;
     matrix invViewProjMatrix;
+    matrix viewMatrix;
+    matrix projMatrix;
     float4 cameraPosition;
     float4 nearFar; // x - near, y - far
     float4 viewFrustumPlanes[6];
+    // To a multiple of 256: shadow views are bound as root CBVs one by one and read
+    // by the lighting pass as a structured buffer of CameraBuffer, with the same stride
+    float4 padding[8];
 
 #ifdef __cplusplus
     void Update(const std::shared_ptr<Camera>& pCamera) {
@@ -20,7 +25,9 @@ struct CameraBuffer {
     }
 
     void Update(const Camera& camera) {
-        viewProjMatrix = camera.GetViewProjectionMatrix();
+        viewMatrix = camera.GetViewMatrix();
+        projMatrix = camera.GetProjectionMatrix();
+        viewProjMatrix = DirectX::XMMatrixMultiply(viewMatrix, projMatrix);
         invViewProjMatrix = DirectX::XMMatrixInverse(nullptr, viewProjMatrix);
 
         DirectX::XMFLOAT3 pos{ camera.GetPosition() };
