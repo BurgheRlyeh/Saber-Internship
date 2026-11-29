@@ -1,5 +1,7 @@
 #include "DepthBuffer.h"
 
+#include <bit>
+
 #include "CommandList.h"
 #include "CommandQueue.h"
 #include "Device.h"
@@ -294,11 +296,7 @@ HiDepthBuffer::HiDepthBuffer(
 	m_pHzbSrvsRange = pDeviceContext->AllocateDescRange(m_name + L"/HZB", DescRangeType::Srv, 1);
 	m_pHzbUavsRange = pDeviceContext->AllocateDescRange(m_name + L"/HZB", DescRangeType::Uav, HzbMaxMipCount);
 
-	m_pSinglePassDownsampler = std::make_shared<SinglePassDownsampler>(
-		pDeviceContext,
-		width,
-		height
-	);
+	m_pSinglePassDownsampler = std::make_shared<SinglePassDownsampler>(pDeviceContext);
 
 	RecreateHiDepthBuffer(pDeviceContext->GetDevice(), GetDepthDesc());
 
@@ -332,10 +330,18 @@ void HiDepthBuffer::RecreateHiDepthBuffer(
 		throw std::runtime_error("HiDepthBuffer does not support resolution larger than 4096");
 	}
 
+	// Square and power of two, so every mip is exactly half of the one above and a
+	// single sample of the right mip still covers the whole footprint
+	m_hzbSize = static_cast<UINT>(std::max<size_t>(HzbMinResolution, std::bit_ceil(resMax)));
+	// A texel of mip 0 then overlaps at most 2x2 depth texels, SPD relies on it
+	assert(m_hzbSize >= resMax);
+
 	const DXGI_FORMAT hzbFormat{ DepthFormatToSrv(desc.Format) };
-	const UINT mipLevels{ 1u + static_cast<UINT>(std::log2f(static_cast<float>(resMax))) };
+	const UINT mipLevels{ 1u + static_cast<UINT>(std::log2f(static_cast<float>(m_hzbSize))) };
 
 	D3D12_RESOURCE_DESC hzbDesc{ desc };
+	hzbDesc.Width = m_hzbSize;
+	hzbDesc.Height = m_hzbSize;
 	hzbDesc.Format = hzbFormat;
 	hzbDesc.MipLevels = static_cast<UINT16>(mipLevels);
 	hzbDesc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
@@ -371,48 +377,41 @@ void HiDepthBuffer::RecreateHiDepthBuffer(
 		m_pHZBuffer->CreateUnorderedAccessView(pDevice, m_pHzbUavsRange->AllocateGetCpuHandle(), &uavDesc);
 	}
 
-	m_pSinglePassDownsampler->Resize(pDevice, desc.Width, desc.Height);
+	m_pSinglePassDownsampler->Resize(pDevice, m_hzbSize);
 }
 
 void HiDepthBuffer::CreateHierarchicalDepthBuffer(
 	std::shared_ptr<CommandList> pCommandList,
 	const std::shared_ptr<DescriptorHeap>& pResDescHeap
 ) {
-	// copy original depth-buffer as mip 0
-	// TODO: make copy part of the spd shader
-	size_t width{ m_pDepthBuffer->GetWidth() };
-	size_t height{ m_pDepthBuffer->GetHeight() };
-	m_pHZBuffer->ResourceTransition(pCommandList, D3D12_RESOURCE_STATE_COPY_DEST);
-	m_pDepthBuffer->ResourceTransition(pCommandList, D3D12_RESOURCE_STATE_COPY_SOURCE);
-	pCommandList->GetD3D12CommandList()->CopyTextureRegion(
-		&CD3DX12_TEXTURE_COPY_LOCATION(m_pHZBuffer->GetD3D12Resource().Get(), 0),
-		0, 0, 0,
-		&CD3DX12_TEXTURE_COPY_LOCATION(m_pDepthBuffer->GetD3D12Resource().Get(), 0),
-		&CD3DX12_BOX(0, 0, 0, static_cast<LONG>(width), static_cast<LONG>(height), 1)
-	);
-
-	// run single pass downsampler
-	m_pHZBuffer->ResourceTransition(pCommandList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 	m_pDepthBuffer->ResourceTransition(pCommandList, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+	m_pHZBuffer->ResourceTransition(pCommandList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+
+	// Mip 0 is the depth buffer resampled onto the square pyramid, written by the
+	// downsampler as it loads it
 	m_pSinglePassDownsampler->Dispatch(
 		pCommandList,
 		pResDescHeap->GetD3D12DescriptorHeap(),
 		GetSrvGpuDescHandle(),
 		GetUavGpuDescHandleForMidMip(),
-		GetUavGpuDescHandleForMips()
+		GetUavGpuDescHandle()
 	);
+}
+
+void HiDepthBuffer::TransitionHiZForReading(std::shared_ptr<CommandList> pCommandList) {
+	m_pHZBuffer->ResourceTransition(pCommandList, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 }
 
 D3D12_GPU_DESCRIPTOR_HANDLE HiDepthBuffer::GetSrvGpuDescHandleWithMips() const {
 	return m_pHzbSrvsRange->GetGpuHandle();
 }
 
-D3D12_GPU_DESCRIPTOR_HANDLE HiDepthBuffer::GetUavGpuDescHandle() const {
-	return m_pHzbUavsRange->GetGpuHandle();
+UINT HiDepthBuffer::GetHzbSize() const {
+	return m_hzbSize;
 }
 
-D3D12_GPU_DESCRIPTOR_HANDLE HiDepthBuffer::GetUavGpuDescHandleForMips() const {
-	return m_pHzbUavsRange->GetGpuHandle(1);
+D3D12_GPU_DESCRIPTOR_HANDLE HiDepthBuffer::GetUavGpuDescHandle() const {
+	return m_pHzbUavsRange->GetGpuHandle();
 }
 
 D3D12_GPU_DESCRIPTOR_HANDLE HiDepthBuffer::GetUavGpuDescHandleForMidMip() const {
@@ -444,8 +443,8 @@ void HiDepthBuffer::WaitState(const std::shared_ptr<CommandList>& pCommandList, 
 		break;
 
 	case DepthBufferState::HierarchicalDepthBuilding:
-		m_pDepthBuffer->ResourceTransition(pCommandList, D3D12_RESOURCE_STATE_COPY_SOURCE);
-		m_pHZBuffer->ResourceTransition(pCommandList, D3D12_RESOURCE_STATE_COPY_DEST);
+		m_pDepthBuffer->ResourceTransition(pCommandList, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+		m_pHZBuffer->ResourceTransition(pCommandList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 		break;
 
 	case DepthBufferState::DepthReading:

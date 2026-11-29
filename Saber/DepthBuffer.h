@@ -95,12 +95,16 @@ enum class DepthBufferState : uint8_t {
 };
 
 class HiDepthBuffer : public DepthBuffer {
+	// 4096 is the max resolution FidelityFX SPD supports for the one pass
 	static constexpr size_t HzbMaxResolution{ 4096 };
+	// The downsampler binds mip 6 separately, so the pyramid has to reach it
+	static constexpr size_t HzbMinResolution{ 128 };
 
 	static constexpr size_t HzbMaxMipCount{ 13 };
 	static constexpr size_t HzbMidMipUavId{ 6 };
 
 	std::shared_ptr<TextureResource> m_pHZBuffer{};
+	UINT m_hzbSize{};
 
 	std::shared_ptr<DescRange> m_pHzbSrvsRange{};
 	std::shared_ptr<DescRange> m_pHzbUavsRange{};
@@ -124,7 +128,11 @@ public:
 		const std::shared_ptr<DescriptorHeap>& pResDescHeap
 	);
 
+	// The pyramid is left in unordered access by the build, the culling pass reads it
+	void TransitionHiZForReading(std::shared_ptr<CommandList> pCommandList);
+
 	D3D12_GPU_DESCRIPTOR_HANDLE GetSrvGpuDescHandleWithMips() const;
+	UINT GetHzbSize() const;
 
 	std::shared_ptr<EnumFence<DepthBufferState>> GetFence() const;
 	void SignalState(const std::shared_ptr<CommandList>& pCommandList, DepthBufferState state);
@@ -143,6 +151,5 @@ private:
 	);
 
 	D3D12_GPU_DESCRIPTOR_HANDLE GetUavGpuDescHandle() const;
-	D3D12_GPU_DESCRIPTOR_HANDLE GetUavGpuDescHandleForMips() const;
 	D3D12_GPU_DESCRIPTOR_HANDLE GetUavGpuDescHandleForMidMip() const;
 };

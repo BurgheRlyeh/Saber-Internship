@@ -33,22 +33,19 @@ class SinglePassDownsampler : public ComputeObject {
     uint32_t m_dispatchY{};
 
 public:
-    SinglePassDownsampler(
-        std::shared_ptr<DeviceContext> pDeviceContext,
-        UINT64 width,
-        UINT height
-    );
+    SinglePassDownsampler(std::shared_ptr<DeviceContext> pDeviceContext);
 
+    // hzbSize: side of the square pyramid
     void Resize(
         std::shared_ptr<Device> pDevice,
-        UINT64 width,
-        UINT height
+        UINT hzbSize
     );
 
+    // depthSrvHandle: the depth buffer; mipsUavsHandle: every mip of the pyramid, from 0
     void Dispatch(
         std::shared_ptr<CommandList> pCommandList,
         Microsoft::WRL::ComPtr<D3D12DescriptorHeap> pDescHeap,
-        D3D12_GPU_DESCRIPTOR_HANDLE srvHandle,
+        D3D12_GPU_DESCRIPTOR_HANDLE depthSrvHandle,
         D3D12_GPU_DESCRIPTOR_HANDLE midMipUavHandle,
         D3D12_GPU_DESCRIPTOR_HANDLE mipsUavsHandle
     );

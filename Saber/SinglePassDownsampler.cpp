@@ -16,9 +16,7 @@
 const std::wstring SinglePassDownsampler::BASE_NAME = L"SinglePassDownsampler";
 
 SinglePassDownsampler::SinglePassDownsampler(
-    std::shared_ptr<DeviceContext> pDeviceContext,
-    UINT64 width,
-    UINT height
+    std::shared_ptr<DeviceContext> pDeviceContext
 ) {
     InitMaterial(
         pDeviceContext,
@@ -51,18 +49,15 @@ SinglePassDownsampler::SinglePassDownsampler(
 		pDeviceContext,
 		ResourceView::Cbv
     );
-
-    Resize(pDeviceContext->GetDevice(), width, height);
 }
 
 void SinglePassDownsampler::Resize(
     std::shared_ptr<Device> pDevice,
-    UINT64 width,
-    UINT height
+    UINT hzbSize
 ) {
     // spd constant buffer
     FfxUInt32x2 dispatchThreadGroupCountXY, workGroupOffset, numWorkGroupsAndMips;
-    FfxUInt32x4 rectInfo{ 0, 0, width, height };
+    FfxUInt32x4 rectInfo{ 0, 0, hzbSize, hzbSize };
     ffxSpdSetup(
         dispatchThreadGroupCountXY,
         workGroupOffset,
@@ -81,7 +76,7 @@ void SinglePassDownsampler::Resize(
 void SinglePassDownsampler::Dispatch(
     std::shared_ptr<CommandList> pCommandListCompute,
     Microsoft::WRL::ComPtr<D3D12DescriptorHeap> pDescHeap,
-    D3D12_GPU_DESCRIPTOR_HANDLE srvHandle,
+    D3D12_GPU_DESCRIPTOR_HANDLE depthSrvHandle,
     D3D12_GPU_DESCRIPTOR_HANDLE midMipUavHandle,
     D3D12_GPU_DESCRIPTOR_HANDLE mipsUavsHandle
 ) {
@@ -91,7 +86,7 @@ void SinglePassDownsampler::Dispatch(
         [&](std::shared_ptr<CommandList> pCommandListCompute, UINT& rootParamId) {
             auto pD3D12CommandList{ pCommandListCompute->GetD3D12CommandList() };
             pD3D12CommandList->SetDescriptorHeaps(1, pDescHeap.GetAddressOf());
-            pD3D12CommandList->SetComputeRootDescriptorTable(1, srvHandle);
+            pD3D12CommandList->SetComputeRootDescriptorTable(1, depthSrvHandle);
             pD3D12CommandList->SetComputeRootDescriptorTable(3, midMipUavHandle);
             pD3D12CommandList->SetComputeRootDescriptorTable(4, mipsUavsHandle);
         }
@@ -116,7 +111,7 @@ Microsoft::WRL::ComPtr<D3DBlob> SinglePassDownsampler::CreateRootSignatureBlob()
 	rangeCbvSpd[0].Init(D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, 0);
 	rootParameters[rp++].InitAsDescriptorTable(_countof(rangeCbvSpd), rangeCbvSpd);
 
-    // input texture
+    // depth buffer
     CD3DX12_DESCRIPTOR_RANGE1 rangeSrvInput[1]{};
     rangeSrvInput[0].Init(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0);
     rootParameters[rp++].InitAsDescriptorTable(_countof(rangeSrvInput), rangeSrvInput);
@@ -131,7 +126,7 @@ Microsoft::WRL::ComPtr<D3DBlob> SinglePassDownsampler::CreateRootSignatureBlob()
     rangeUavMidMipmap[0].Init(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 1);
     rootParameters[rp++].InitAsDescriptorTable(_countof(rangeUavMidMipmap), rangeUavMidMipmap);
 
-    // mips
+    // every mip, from 0
     CD3DX12_DESCRIPTOR_RANGE1 rangeUavMips[1]{};
     rangeUavMips[0].Init(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, -1, 2, 0, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE);
     rootParameters[rp++].InitAsDescriptorTable(_countof(rangeUavMips), rangeUavMips);

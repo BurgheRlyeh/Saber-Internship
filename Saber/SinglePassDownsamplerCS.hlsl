@@ -7,7 +7,7 @@ cbuffer SpdCB : register(b0)
     float2 padding;
 }
 
-Texture2D<float> InputTexture : register(t0);
+Texture2D<float> DepthBuffer : register(t0);
 
 struct SpdGlobalAtomicBuffer
 {
@@ -23,10 +23,28 @@ SamplerState s_LinearClamp : register(s0);
 groupshared uint spdCounter;
 groupshared float4 spdIntermediate[16][16];
 
-// Either samples or loads from the input texture for a given UV and slice.
-float4 SpdLoadSourceImage(float2 uv, uint slice)
+// Computes texel uv of mip 0 from the depth buffer, stores it and hands it to SPD.
+// SPD loads every texel of mip 0 exactly once, each group its own 64x64 tile, so mip 0
+// is written here in full, without a separate pass and a barrier before SPD
+float4 SpdLoadSourceImage(int2 uv, uint slice)
 {
-    return float4(InputTexture.Load(int3(uv, slice)), 0.f, 0.f, 0.f);
+    uint2 depthSize;
+    DepthBuffer.GetDimensions(depthSize.x, depthSize.y);
+    
+    uint hzbSize, hzbHeight;
+    TextureMips[0].GetDimensions(hzbSize, hzbHeight);
+
+    // The depth texels the mip 0 texel overlaps
+    uint2 first = uint2(uv) * depthSize / hzbSize;
+    uint2 last = min(((uint2(uv) + 1) * depthSize - 1) / hzbSize, depthSize - 1);
+
+    float depth = min(
+        min(DepthBuffer.Load(int3(first.x, first.y, 0)), DepthBuffer.Load(int3(last.x, first.y, 0))),
+        min(DepthBuffer.Load(int3(first.x, last.y, 0)), DepthBuffer.Load(int3(last.x, last.y, 0)))
+    );
+    TextureMips[0][uv] = depth;
+
+    return float4(depth, 0.f, 0.f, 0.f);
 }
 
 // Loads from separately bound MIP level 6 resource with the [globallycoherent] tag
@@ -36,13 +54,14 @@ float4 SpdLoad(int2 uv, uint slice)
     return float4(TextureMip6.Load(int3(uv, slice)), 0, 0, 0);
 }
 
-// Stores the output to the MIP levels. If mip value is 5, the output needs to be
-// stored to the separately bound MIP level 6 resource with the [globallycoherent] tag.
+// Stores the output to the MIP levels. SPD counts the mips it writes from 0, which is
+// mip 1 of the pyramid. If mip value is 5, the output needs to be stored to the
+// separately bound MIP level 6 resource with the [globallycoherent] tag.
 void SpdStore(int2 uv, float4 value, uint mip, uint slice)
 {
     if (mip == 5)
         TextureMip6[uv] = value.x;
-    TextureMips[mip][uv] = value.x;
+    TextureMips[mip + 1][uv] = value.x;
 }
 
 // Increments the global atomic counter. We have one counter per slice.
