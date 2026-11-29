@@ -10,6 +10,10 @@
 class CommandList;
 class DescRange;
 class DeviceContext;
+struct ImVec2;
+
+// ImGui::Image of one slice of a Texture2DArray
+void ImGuiTextureArrayImage(D3D12_GPU_DESCRIPTOR_HANDLE srv, UINT slice, const ImVec2& size);
 
 class UIContext {
 public:

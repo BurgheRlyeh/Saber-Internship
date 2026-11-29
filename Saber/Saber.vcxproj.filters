@@ -52,7 +52,7 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="UIContext.h">
-      <Filter>Header Files</Filter>
+      <Filter>ImGui</Filter>
     </ClInclude>
     <ClInclude Include="..\utils\imgui\imgui.h">
       <Filter>ImGui</Filter>
@@ -258,7 +258,7 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="UIContext.cpp">
-      <Filter>Source Files</Filter>
+      <Filter>ImGui</Filter>
     </ClCompile>
     <ClCompile Include="..\utils\imgui\imgui.cpp">
       <Filter>ImGui</Filter>
@@ -412,6 +412,12 @@
       <Filter>Shaders</Filter>
     </FxCompile>
     <FxCompile Include="SimplePS.hlsl">
+      <Filter>Shaders</Filter>
+    </FxCompile>
+    <FxCompile Include="TextureArrayPreviewPS.hlsl">
+      <Filter>Shaders</Filter>
+    </FxCompile>
+    <FxCompile Include="TextureArrayPreviewVS.hlsl">
       <Filter>Shaders</Filter>
     </FxCompile>
     <FxCompile Include="CopyPostProcessingVS.hlsl">

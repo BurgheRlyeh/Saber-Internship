@@ -1,5 +1,6 @@
 #include "LightShadow.h"
 
+#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <string>
@@ -11,6 +12,7 @@
 #include "DeviceContext.h"
 #include "LightSource.h"
 #include "TextureResource.h"
+#include "UIContext.h"
 
 UINT ShadowMapRegion::GetSize() const {
 	assert(pMap);
@@ -165,12 +167,27 @@ bool DrawSettings(LightShadow& shadow) {
 		return isChanged;
 	}
 
-	// TODO: preview of the slices, the array has no Texture2D view for ImGui
 	const D3D12_RESOURCE_DESC mapDesc{ region.pMap->GetDesc() };
 	ImGui::Text(
 		"Slices %u-%u of %u, %llu x %u",
 		region.firstSlice, region.firstSlice + shadow.GetViewCount() - 1,
 		mapDesc.DepthOrArraySize, mapDesc.Width, mapDesc.Height
+	);
+
+	// Which view to preview: ImGui keeps it per window and light, the shadow needn't
+	ImGuiStorage* pStorage{ ImGui::GetStateStorage() };
+	const ImGuiID previewViewId{ ImGui::GetID("##PreviewViewState") };
+	int previewView{ std::min(pStorage->GetInt(previewViewId), shadow.GetViewCount() - 1) };
+	if (shadow.GetViewCount() > 1) {
+		ImGui::SliderInt("Preview view", &previewView, 0, shadow.GetViewCount() - 1);
+	}
+	pStorage->SetInt(previewViewId, previewView);
+
+	constexpr float PreviewSize{ 256.f };
+	ImGuiTextureArrayImage(
+		region.pMap->GetSrvGpuDescHandle(),
+		shadow.GetSlice(static_cast<size_t>(previewView)),
+		ImVec2{ PreviewSize, PreviewSize }
 	);
 
 	return isChanged;
