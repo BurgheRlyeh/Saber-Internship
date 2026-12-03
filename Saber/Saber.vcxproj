@@ -212,6 +212,7 @@
     <ClInclude Include="ModelBuffer.h" />
     <ClInclude Include="PostProcessing.h" />
     <ClInclude Include="PSOLibrary.h" />
+    <ClInclude Include="ReadbackBuffer.h" />
     <ClInclude Include="RenderObject.h" />
     <ClInclude Include="OutputContext.h" />
     <ClInclude Include="Renderer.h" />
