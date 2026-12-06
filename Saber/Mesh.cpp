@@ -2,6 +2,9 @@
 
 #include "Mesh.h"
 
+#include <algorithm>
+#include <cmath>
+
 Mesh::Mesh(
     const std::wstring& filename,
     std::shared_ptr<DeviceContext> pDeviceContext,
@@ -44,6 +47,10 @@ const AABB& Mesh::GetAABB() const {
     return m_aabb;
 }
 
+const BoundingSphere& Mesh::GetBoundingSphere() const {
+    return m_boundingSphere;
+}
+
 void Mesh::InitFromVerticesIndices(
     const std::wstring& name,
     std::shared_ptr<DeviceContext> pDeviceContext,
@@ -66,7 +73,7 @@ void Mesh::InitFromVerticesIndices(
     for (const VertexData& vertexData : meshData.verticesData) {
         if (i == meshData.positionsStreamId) {
             assert(vertexData.size == sizeof(DirectX::XMFLOAT3));
-            AccumulatePositionsAABB(vertexData.data, meshData.verticesCnt);
+            ComputePositionsBounds(vertexData.data, meshData.verticesCnt);
         }
         AddVertexBuffer(
             name + L"/VertexBuffer" + std::to_wstring(i++),
@@ -134,7 +141,7 @@ void Mesh::InitFromGLTF(
         size_t verticesCnt{ vertexData.size() / (attribute.size / 4) };
         if (attribute.name == Microsoft::glTF::ACCESSOR_POSITION) {
             assert(attribute.size == sizeof(DirectX::XMFLOAT3));
-            AccumulatePositionsAABB(vertexData.data(), verticesCnt);
+            ComputePositionsBounds(vertexData.data(), verticesCnt);
         }
 
         BufferData vertexBufferData{
@@ -190,7 +197,12 @@ void Mesh::AddVertexBuffer(
         });
 }
 
-void Mesh::AccumulatePositionsAABB(const void* pPositions, size_t count) {
+void Mesh::ComputePositionsBounds(const void* pPositions, size_t count) {
+    if (!count) {
+        return;
+    }
+    assert(pPositions);
+
     const DirectX::XMFLOAT3* positions{ static_cast<const DirectX::XMFLOAT3*>(pPositions) };
     for (size_t i{}; i < count; ++i) {
         m_aabb.min.x = std::min(m_aabb.min.x, positions[i].x);
@@ -200,6 +212,26 @@ void Mesh::AccumulatePositionsAABB(const void* pPositions, size_t count) {
         m_aabb.max.y = std::max(m_aabb.max.y, positions[i].y);
         m_aabb.max.z = std::max(m_aabb.max.z, positions[i].z);
     }
+
+    const DirectX::XMVECTOR center{ DirectX::XMVectorScale(
+        DirectX::XMVectorAdd(
+            DirectX::XMLoadFloat3(&m_aabb.min),
+            DirectX::XMLoadFloat3(&m_aabb.max)
+        ),
+        0.5f
+    ) };
+    DirectX::XMStoreFloat3(&m_boundingSphere.center, center);
+
+    float radiusSq{};
+    for (size_t i{}; i < count; ++i) {
+        radiusSq = std::max(radiusSq, DirectX::XMVectorGetX(
+            DirectX::XMVector3LengthSq(DirectX::XMVectorSubtract(
+                DirectX::XMLoadFloat3(&positions[i]),
+                center
+            ))
+        ));
+    }
+    m_boundingSphere.radius = std::sqrtf(radiusSq);
 }
 
 std::shared_ptr<GPUResource> Mesh::CreateBuffer(

@@ -63,6 +63,21 @@ public:
         const AABB& aabb{ m_pMesh->GetAABB() };
         m_modelBuffer.bbmin = { aabb.min.x, aabb.min.y, aabb.min.z, 0.f };
         m_modelBuffer.bbmax = { aabb.max.x, aabb.max.y, aabb.max.z, 0.f };
+
+        const BoundingSphere& sphere{ m_pMesh->GetBoundingSphere() };
+        m_modelBuffer.boundingSphere = {
+            sphere.center.x, sphere.center.y, sphere.center.z, sphere.radius
+        };
+    }
+
+    const AABB& GetAABB() const {
+        assert(m_pMesh);
+        return m_pMesh->GetAABB();
+    }
+
+    const BoundingSphere& GetBoundingSphere() const {
+        assert(m_pMesh);
+        return m_pMesh->GetBoundingSphere();
     }
 
     void SetModelBufferId(size_t id) {
