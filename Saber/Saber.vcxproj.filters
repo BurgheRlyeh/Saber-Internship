@@ -183,6 +183,9 @@
     <ClInclude Include="LightBuffer.h">
       <Filter>Common Files</Filter>
     </ClInclude>
+    <ClInclude Include="CullingParams.h">
+      <Filter>Common Files</Filter>
+    </ClInclude>
     <ClInclude Include="Vertices.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -447,7 +450,7 @@
     <FxCompile Include="IndirectUpdaterCbMesh4.hlsl">
       <Filter>Shaders</Filter>
     </FxCompile>
-    <FxCompile Include="OcclusionCullingFirstPass.hlsl">
+    <FxCompile Include="OcclusionCullingConstMesh4.hlsl">
       <Filter>Shaders</Filter>
     </FxCompile>
     <FxCompile Include="IndirectUpdaterConstMesh4.hlsl">
@@ -472,6 +475,9 @@
       <Filter>Shaders\Includes</Filter>
     </None>
     <None Include="BlinnPhongLighting.hlsli">
+      <Filter>Shaders\Includes</Filter>
+    </None>
+    <None Include="OcclusionCulling.hlsli">
       <Filter>Shaders\Includes</Filter>
     </None>
   </ItemGroup>
