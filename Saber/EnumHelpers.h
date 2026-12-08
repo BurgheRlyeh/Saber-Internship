@@ -32,7 +32,12 @@ constexpr Enum FromId(std::underlying_type_t<Enum> value) {
 template<typename Enum>
 struct IsFlagEnum : std::false_type {};
 
-#define ENABLE_ENUM_FLAGS(Enum) template<> struct IsFlagEnum<Enum> : std::true_type {}
+#define ENABLE_ENUM_FLAGS(Enum) \
+	template<> struct IsFlagEnum<Enum> : std::true_type {}; \
+	static_assert(sizeof(EnumFlags<Enum>) == sizeof(Enum)); \
+	static_assert(alignof(EnumFlags<Enum>) == alignof(Enum)); \
+	static_assert(std::is_trivially_copyable_v<EnumFlags<Enum>>); \
+	static_assert(std::is_standard_layout_v<EnumFlags<Enum>>)
 
 template<typename Enum>
 concept EnumFlagsConcept = std::is_enum_v<Enum> && IsFlagEnum<Enum>::value;
