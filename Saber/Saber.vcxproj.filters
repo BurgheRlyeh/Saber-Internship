@@ -171,6 +171,9 @@
     <ClInclude Include="IndirectCommand.h">
       <Filter>Common Files</Filter>
     </ClInclude>
+    <ClInclude Include="BoundingVolumes.h">
+      <Filter>Common Files</Filter>
+    </ClInclude>
     <ClInclude Include="ModelBuffer.h">
       <Filter>Common Files</Filter>
     </ClInclude>

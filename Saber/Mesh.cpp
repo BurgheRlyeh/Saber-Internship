@@ -205,22 +205,21 @@ void Mesh::ComputePositionsBounds(const void* pPositions, size_t count) {
 
     const DirectX::XMFLOAT3* positions{ static_cast<const DirectX::XMFLOAT3*>(pPositions) };
     for (size_t i{}; i < count; ++i) {
-        m_aabb.min.x = std::min(m_aabb.min.x, positions[i].x);
-        m_aabb.min.y = std::min(m_aabb.min.y, positions[i].y);
-        m_aabb.min.z = std::min(m_aabb.min.z, positions[i].z);
-        m_aabb.max.x = std::max(m_aabb.max.x, positions[i].x);
-        m_aabb.max.y = std::max(m_aabb.max.y, positions[i].y);
-        m_aabb.max.z = std::max(m_aabb.max.z, positions[i].z);
+        m_aabb.bbMin.x = std::min(m_aabb.bbMin.x, positions[i].x);
+        m_aabb.bbMin.y = std::min(m_aabb.bbMin.y, positions[i].y);
+        m_aabb.bbMin.z = std::min(m_aabb.bbMin.z, positions[i].z);
+        m_aabb.bbMax.x = std::max(m_aabb.bbMax.x, positions[i].x);
+        m_aabb.bbMax.y = std::max(m_aabb.bbMax.y, positions[i].y);
+        m_aabb.bbMax.z = std::max(m_aabb.bbMax.z, positions[i].z);
     }
 
     const DirectX::XMVECTOR center{ DirectX::XMVectorScale(
         DirectX::XMVectorAdd(
-            DirectX::XMLoadFloat3(&m_aabb.min),
-            DirectX::XMLoadFloat3(&m_aabb.max)
+            DirectX::XMLoadFloat4(&m_aabb.bbMin),
+            DirectX::XMLoadFloat4(&m_aabb.bbMax)
         ),
         0.5f
     ) };
-    DirectX::XMStoreFloat3(&m_boundingSphere.center, center);
 
     float radiusSq{};
     for (size_t i{}; i < count; ++i) {
@@ -231,7 +230,10 @@ void Mesh::ComputePositionsBounds(const void* pPositions, size_t count) {
             ))
         ));
     }
-    m_boundingSphere.radius = std::sqrtf(radiusSq);
+    DirectX::XMStoreFloat4(
+        &m_boundingSphere.centerRadius,
+        DirectX::XMVectorSetW(center, std::sqrtf(radiusSq))
+    );
 }
 
 std::shared_ptr<GPUResource> Mesh::CreateBuffer(

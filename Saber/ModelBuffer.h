@@ -1,9 +1,7 @@
 #ifndef MODEL_BUFFER_H
 #define MODEL_BUFFER_H
 
-#ifdef __cplusplus
-#include <limits>
-#endif  // __cplusplus
+#include "BoundingVolumes.h"
 
 #include "HlslTypesDef.h"
 
@@ -11,31 +9,19 @@ struct ModelBuffer
 {
     matrix modelMatrix;
     matrix normalMatrix;
-    float4 bbmin;
-    float4 bbmax;
-    float4 boundingSphere;  // xyz - center, w - radius, object space as bbmin/bbmax
+    AABB aabb;
+    BoundingSphere boundingSphere;
     uint4 materialId;
 
 #ifdef __cplusplus
-    ModelBuffer() {
-        modelMatrix = DirectX::XMMatrixIdentity();
-        normalMatrix = DirectX::XMMatrixIdentity();
-        bbmin = {
-            std::numeric_limits<float>::max(),
-            std::numeric_limits<float>::max(),
-            std::numeric_limits<float>::max(),
-            0.f
-        };
-        bbmax = {
-            std::numeric_limits<float>::lowest(),
-            std::numeric_limits<float>::lowest(),
-            std::numeric_limits<float>::lowest(),
-            0.f
-        };
-        boundingSphere = { 0.f, 0.f, 0.f, 0.f };
-        materialId = { 0, 0, 0, 0 };
-    }
-    ModelBuffer(const DirectX::XMMATRIX& modelMatrix, size_t materialId = 0) {
+    ModelBuffer()
+        : modelMatrix(DirectX::XMMatrixIdentity())
+        , normalMatrix(DirectX::XMMatrixIdentity())
+        , materialId{ 0, 0, 0, 0 }
+    {}
+    ModelBuffer(const DirectX::XMMATRIX& modelMatrix, size_t materialId = 0)
+        : materialId{ 0, 0, 0, 0 }
+    {
         UpdateMatrices(modelMatrix);
         SetMaterial(materialId);
     }

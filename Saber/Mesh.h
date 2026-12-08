@@ -9,6 +9,7 @@
 #include <initializer_list>
 #include <variant>
 
+#include "BoundingVolumes.h"
 #include "DeviceContext.h"
 #include "CommandList.h"
 #include "GPUResource.h"
@@ -16,24 +17,6 @@
 class CommandList;
 class DeviceContext;
 class GPUResource;
-
-struct AABB {
-    DirectX::XMFLOAT3 min{
-        std::numeric_limits<float>::max(),
-        std::numeric_limits<float>::max(),
-        std::numeric_limits<float>::max()
-    };
-    DirectX::XMFLOAT3 max{
-        std::numeric_limits<float>::lowest(),
-        std::numeric_limits<float>::lowest(),
-        std::numeric_limits<float>::lowest()
-    };
-};
-
-struct BoundingSphere {
-    DirectX::XMFLOAT3 center{};
-    float radius{};
-};
 
 class Mesh {
     std::vector<std::shared_ptr<GPUResource>> m_pBuffers{};

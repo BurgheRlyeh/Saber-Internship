@@ -160,6 +160,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClInclude Include="Atlas.h" />
+    <ClInclude Include="BoundingVolumes.h" />
     <ClInclude Include="Buffer.h" />
     <ClInclude Include="BufferResource.h" />
     <ClInclude Include="BufferStorage.h" />
