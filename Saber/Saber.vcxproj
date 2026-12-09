@@ -212,6 +212,7 @@
     <ClInclude Include="Mesh.h" />
     <ClInclude Include="MeshRenderObject.h" />
     <ClInclude Include="ModelBuffer.h" />
+    <ClInclude Include="OcclusionCulling.h" />
     <ClInclude Include="PostProcessing.h" />
     <ClInclude Include="PSOLibrary.h" />
     <ClInclude Include="ReadbackBuffer.h" />

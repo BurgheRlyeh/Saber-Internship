@@ -159,6 +159,9 @@
     <ClInclude Include="IndirectUpdater.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="OcclusionCulling.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="RenderSubsystem.h">
       <Filter>Header Files</Filter>
     </ClInclude>
