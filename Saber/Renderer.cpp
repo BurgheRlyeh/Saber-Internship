@@ -19,6 +19,7 @@
 #include "IndirectUpdater.h"
 #include "MaterialManager.h"
 #include "MeshRenderObject.h"
+#include "OcclusionCulling.h"
 #include "PostProcessing.h"
 #include "PSOLibrary.h"
 #include "PointLight.h"
@@ -132,6 +133,7 @@ void Renderer::Initialize(HWND hWnd) {
 
         auto copyPostProcess{ std::make_shared<CopyPostProcessing>(m_pDeviceContext) };
         auto deferredShading{ DeferredShading::CreateDefferedShadingComputeObject(m_pDeviceContext) };
+        auto occlusionCulling{ OcclusionCulling::CreateConstMesh4Culling(m_pDeviceContext) };
         for (size_t i{}; i < ScenesCount; ++i) {
             std::unique_ptr<Scene>& pScene{ m_pScenes[i] };
             pScene = std::make_unique<Scene>(
@@ -142,6 +144,7 @@ void Renderer::Initialize(HWND hWnd) {
             );
             pScene->SetPostProcessing(copyPostProcess);
             pScene->SetDeferredShadingComputeObject(deferredShading);
+            pScene->SetOcclusionCullingComputeObject(occlusionCulling);
         }
         
         std::vector<std::function<void(std::unique_ptr<Scene>&)>> sceneObjectAdders;
@@ -472,6 +475,29 @@ void Renderer::Render() {
         commandListForShadowMaps->PushForExecution();
     });
 
+    constexpr EnumFlags<RenderSubsystemType> SubsystemTypes[]{
+        RenderSubsystemType::Default,
+        RenderSubsystemType::AlphaKill,
+        RenderSubsystemType::Dynamic,
+        RenderSubsystemType::AlphaKill | RenderSubsystemType::Dynamic
+    };
+
+    const auto firstPassCullPriority{ ++listPriority };
+    std::shared_ptr<CommandList> commandListForFirstPassCulling{
+        pClMgr->GetDeferredCommandList(
+            L"FirstPassCulling",
+            CommandListType::Direct,
+            firstPassCullPriority
+        )
+    };
+    m_pJobSystem->AddJob([&]() {
+        commandListForFirstPassCulling->PixBeginEvent(L"First pass culling");
+        for (const EnumFlags<RenderSubsystemType> type : SubsystemTypes) {
+            pScene->CullObjects(type, m_pDeviceContext, commandListForFirstPassCulling, false);
+        }
+        commandListForFirstPassCulling->PushForExecution();
+    });
+
     // two command lists: static (1), dynamic (2)
     const auto staticObjectsPriority{ ++listPriority };
     std::shared_ptr<CommandList> commandListForStaticObjects{
@@ -541,16 +567,12 @@ void Renderer::Render() {
             m_scissorRect
         );
 
-        pGBuf->SignalState(commandListForDynamicObjects, GBufferState::Read);
         pDepthBuf->SignalState(commandListForDynamicObjects, DepthBufferState::HierarchicalDepthBuilding);
 
         commandListForDynamicObjects->PushForExecution();
     });
 
     const auto hzbPriority{ ++listPriority };
-    const auto deferredShadingPriority{ ++listPriority };
-    const auto afterFramePriority{ ++listPriority };
-
     std::shared_ptr<CommandList> commandListForHZB{
         pClMgr->GetDeferredCommandList(
             L"HZB",
@@ -558,6 +580,71 @@ void Renderer::Render() {
             hzbPriority
         )
     };
+    m_pJobSystem->AddJob([&]() {
+        commandListForHZB->PixBeginEvent(L"Building HZB");
+        pDepthBuf->WaitState(commandListForHZB, DepthBufferState::HierarchicalDepthBuilding);
+
+        // While the debug camera is active, the depth buffer holds its view while
+        // culling stays with the current camera, so keep the previous pyramid
+        if (!pScene->IsDebugCameraActive()) {
+            pDepthBuf->CreateHierarchicalDepthBuffer(
+                commandListForHZB,
+                m_pDeviceContext->GetDescriptorHeap(DescRangeType::Srv)
+            );
+        }
+
+        // The second pass draws into the same depth buffer
+        pDepthBuf->SignalState(commandListForHZB, DepthBufferState::DepthWriting);
+        commandListForHZB->PushForExecution();
+    });
+
+    const auto secondPassCullPriority{ ++listPriority };
+    std::shared_ptr<CommandList> commandListForSecondPassCulling{
+        pClMgr->GetDeferredCommandList(
+            L"SecondPassCulling",
+            CommandListType::Direct,
+            secondPassCullPriority
+        )
+    };
+    m_pJobSystem->AddJob([&]() {
+        commandListForSecondPassCulling->PixBeginEvent(L"Second pass culling");
+        for (const EnumFlags<RenderSubsystemType> type : SubsystemTypes) {
+            pScene->CullObjects(type, m_pDeviceContext, commandListForSecondPassCulling, true);
+        }
+        commandListForSecondPassCulling->PushForExecution();
+    });
+
+    const auto secondPassObjectsPriority{ ++listPriority };
+    std::shared_ptr<CommandList> commandListForSecondPassObjects{
+        pClMgr->GetDeferredCommandList(
+            L"SecondPassObjects",
+            CommandListType::Direct,
+            secondPassObjectsPriority
+        )
+    };
+    m_pJobSystem->AddJob([&]() {
+        pDepthBuf->WaitState(commandListForSecondPassObjects, DepthBufferState::DepthWriting);
+
+        commandListForSecondPassObjects->PixBeginEvent(L"Second pass Objects rendering");
+        for (const EnumFlags<RenderSubsystemType> type : SubsystemTypes) {
+            pScene->RenderObjects(
+                type,
+                m_pDeviceContext,
+                commandListForSecondPassObjects,
+                m_viewport,
+                m_scissorRect,
+                true
+            );
+        }
+
+        pGBuf->SignalState(commandListForSecondPassObjects, GBufferState::Read);
+        pDepthBuf->SignalState(commandListForSecondPassObjects, DepthBufferState::DepthReading);
+
+        commandListForSecondPassObjects->PushForExecution();
+    });
+
+    const auto deferredShadingPriority{ ++listPriority };
+    const auto afterFramePriority{ ++listPriority };
 
     std::shared_ptr<CommandList> commandListForDeferredShading{
         pClMgr->GetDeferredCommandList(
@@ -574,17 +661,6 @@ void Renderer::Render() {
         )
     };
     m_pJobSystem->AddJob([&]() {
-        {
-            commandListForHZB->PixBeginEvent(L"Building HZB");
-            pDepthBuf->WaitState(commandListForHZB, DepthBufferState::HierarchicalDepthBuilding);
-            pDepthBuf->CreateHierarchicalDepthBuffer(
-                commandListForHZB,
-                m_pDeviceContext->GetDescriptorHeap(DescRangeType::Srv)
-            );
-            pDepthBuf->SignalState(commandListForHZB, DepthBufferState::DepthReading);
-            commandListForHZB->PushForExecution();
-        }
-
         {
             commandListForDeferredShading->PixBeginEvent(L"Deferred shading");
             pGBuf->WaitState(commandListForDeferredShading, GBufferState::Read);
@@ -635,7 +711,7 @@ void Renderer::Render() {
 
             commandListAfterFrame->PushForExecution();
         }
-        });
+    });
 
     uint64_t lastCompletedFenceValue{ m_frameFenceValues[m_currBackBufferId][ToId(CommandQueueType::Direct)]};
     pClMgr->ExecutionTask(m_frameFenceValues[m_currBackBufferId]);

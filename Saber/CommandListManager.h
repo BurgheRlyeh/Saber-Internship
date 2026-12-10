@@ -20,7 +20,7 @@ class CommandQueue;
 class Device;
 
 class CommandListManager {
-    static constexpr size_t MaxPriority{ 10 };
+    static constexpr size_t MaxPriority{ 20 };
     static constexpr std::chrono::seconds kReadyTimeout{ 5 };
 
     std::shared_ptr<Device> m_pDevice{};
