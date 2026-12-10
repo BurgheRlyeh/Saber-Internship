@@ -65,6 +65,37 @@ m_pGBuffer(pGBuffer)
     m_pCameraCB->CreateStorage<WholeBufferStorage<CameraBuffer>>();
     m_pCameraCB->CreateUpdater<WholeBufferUpdater<CameraBuffer>>();
 
+    m_pCullingCameraCB = std::make_shared<Buffer<CameraBuffer>>(
+        m_name + L"/CullingCameraCB",
+        pDeviceContext,
+        1,
+        GPUResource::AllocationDesc{},
+        GPUResource::ResourceDesc{
+            CD3DX12_RESOURCE_DESC::Buffer(0),
+            D3D12_RESOURCE_STATE_GENERIC_READ
+        },
+        EnumFlags<ResourceView>{ ResourceView::None }
+    );
+    m_pCullingCameraCB->CreateStorage<WholeBufferStorage<CameraBuffer>>();
+    m_pCullingCameraCB->CreateUpdater<WholeBufferUpdater<CameraBuffer>>();
+
+    m_pCounterResetter = pDeviceContext->GetCounterResetter();
+    assert(m_pCounterResetter);
+
+    static_assert(sizeof(SceneCullingStats) <= DeviceContext::CounterResetterSize);
+    m_pCullingStats = std::make_shared<GPUResource>(
+        m_name + L"/CullingStats",
+        pDeviceContext->GetDevice(),
+        GPUResource::AllocationDesc{ D3D12_HEAP_TYPE_DEFAULT },
+        GPUResource::ResourceDesc{
+            .resDesc{ CD3DX12_RESOURCE_DESC::Buffer(
+                sizeof(SceneCullingStats),
+                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
+            ) },
+            .resInitState{ D3D12_RESOURCE_STATE_UNORDERED_ACCESS }
+        }
+    );
+
     m_pDebugCamera = std::make_shared<FlyCamera>();
     m_pDebugCamera->GetSettings().speed = 20.f;
 
@@ -216,6 +247,8 @@ void Scene::UpdateRenderSubsystems(
 }
 
 void Scene::BeforeFrameJob(std::shared_ptr<CommandList> pCommandList) {
+    ResetCullingStats(pCommandList);
+
     m_pDepthBuffer->Clear(pCommandList);
     if (m_pGBuffer) {
         m_pGBuffer->ChangeState(pCommandList, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -339,6 +372,10 @@ void Scene::SwitchDebugCamera() {
     settings.pitch = std::asinf(std::clamp(direction.y, -1.f, 1.f));
 }
 
+bool Scene::IsDebugCameraActive() const {
+    return m_isDebugCameraActive.load();
+}
+
 void Scene::SetAmbientLight(
     const DirectX::XMFLOAT3& color,
     const float& power
@@ -382,15 +419,91 @@ void Scene::UpdateObjectMatrix(RenderObjectHandle handle, const DirectX::XMMATRI
     m_pRenderSubsystems[ToId(handle.type)]->UpdateModelMatrix(handle.id, modelMatrix);
 }
 
+void Scene::SetOcclusionCullingComputeObject(std::shared_ptr<ComputeObject> pOcclusionCulling) {
+    m_pOcclusionCulling = pOcclusionCulling;
+}
+
+void Scene::ResetCullingStats(std::shared_ptr<CommandList> pCommandList) {
+    if (!m_pCullingStats) {
+        return;
+    }
+
+    m_pCullingStats->ResourceTransition(pCommandList, D3D12_RESOURCE_STATE_COPY_DEST);
+    m_pCullingStats->ResetRange(pCommandList, *m_pCounterResetter, 0, sizeof(SceneCullingStats));
+    pCommandList->KeepAlive(m_pCounterResetter);
+    m_pCullingStats->ResourceTransition(pCommandList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+}
+
+void Scene::CullObjects(
+    const EnumFlags<RenderSubsystemType> type,
+    std::shared_ptr<DeviceContext> pDeviceContext,
+    std::shared_ptr<CommandList> pCommandList,
+    bool secondPass
+) {
+    if (!m_isSceneReady.load() || !m_pOcclusionCulling || !m_cullingSettings.twoPassCulling)
+        return;
+
+    if (std::scoped_lock<std::mutex> lock(m_camerasMutex); m_pCameras.empty())
+        return;
+
+    // Used only in the second pass, but bound anyway
+    m_pDepthBuffer->TransitionHiZForReading(pCommandList);
+    m_pCullingCameraCB->GetResource()->ResourceTransition(
+        pCommandList,
+        D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER
+    );
+    m_pCullingStats->ResourceTransition(
+        pCommandList,
+        D3D12_RESOURCE_STATE_UNORDERED_ACCESS
+    );
+
+    EnumFlags<CullingFlags> flags{ CullingFlags::None };
+    if (m_cullingSettings.frustumCulling) {
+        flags |= CullingFlags::Frustum;
+    }
+    if (m_cullingSettings.occlusionCulling) {
+        flags |= CullingFlags::Occlusion;
+    }
+    if (secondPass) {
+        flags |= CullingFlags::SecondPass;
+    }
+
+    const CullingParams params{
+		.objectCount{},     // sets by the render subsystem
+        .flags{ static_cast<CullingFlags>(flags) },
+        .boundingVolume{ m_cullingSettings.boundingVolume },
+        .hzbSize{ m_pDepthBuffer->GetHzbSize() }
+    };
+
+    std::scoped_lock<std::mutex> cameraBufferLock(m_cameraBufferMutex);
+    m_pRenderSubsystems[ToId(type)]->Cull(
+        pCommandList,
+        m_pOcclusionCulling,
+        pDeviceContext->GetDescriptorHeap(DescRangeType::Srv)->GetD3D12DescriptorHeap(),
+        m_pDepthBuffer->GetSrvGpuDescHandleWithMips(),
+        m_pCullingCameraCB->GetResource()->GetD3D12Resource()->GetGPUVirtualAddress(),
+        m_pCullingStats->GetD3D12Resource()->GetGPUVirtualAddress()
+            + ToId(type) * sizeof(CullingStats),
+        params
+    );
+}
+
 void Scene::RenderObjects(
     const EnumFlags<RenderSubsystemType> type,
     std::shared_ptr<DeviceContext> pDeviceContext,
     std::shared_ptr<CommandList> pCommandList,
     D3D12_VIEWPORT viewport,
-    D3D12_RECT scissorRect
+    D3D12_RECT scissorRect,
+    bool secondPass
 ) {
     if (std::scoped_lock<std::mutex> lock(m_camerasMutex); !m_isSceneReady.load() || m_pCameras.empty())
         return;
+
+    // With one pass (or no culling pipeline) there is nothing left for a second pass to draw
+    const bool drawCulledCommands{ m_pOcclusionCulling && m_cullingSettings.twoPassCulling };
+    if (secondPass && !drawCulledCommands) {
+        return;
+    }
 
     m_pCameraCB->GetResource()->ResourceTransition(
         pCommandList,
@@ -422,7 +535,7 @@ void Scene::RenderObjects(
         m_pCameraCB->GetResource()->GetD3D12Resource()->GetGPUVirtualAddress()
     );
 
-    pSubsystem->Render(pCommandList);
+    pSubsystem->Render(pCommandList, drawCulledCommands);
 }
 
 void Scene::ClearShadowMaps(std::shared_ptr<CommandList> pCommandList) {
@@ -667,6 +780,9 @@ void Scene::UpdateCameraBuffer(
     std::shared_ptr<CommandList> pCommandList
 ) {
     std::unique_lock<std::mutex> camerasMutexLock(m_camerasMutex);
+    if (m_pCameras.empty()) {
+        return;
+    }
 
     // The one place that follows the debug camera
     std::shared_ptr<Camera> pCamera{
@@ -674,23 +790,34 @@ void Scene::UpdateCameraBuffer(
             ? std::static_pointer_cast<Camera>(m_pDebugCamera)
             : m_pCameras.at(m_currCameraId)
     };
-    DirectX::XMFLOAT3 cameraPosition{ pCamera->GetPosition() };
+    // Culling keeps to the current camera
+    std::shared_ptr<Camera> pCullingCamera{ m_pCameras.at(m_currCameraId) };
 
     std::unique_lock<std::mutex> cameraBufferLock(m_cameraBufferMutex);
 
     CameraBuffer sceneBuffer{ *m_pCameraCB->GetStorageData() };
-    sceneBuffer.viewProjMatrix = pCamera->GetViewProjectionMatrix();
-    sceneBuffer.invViewProjMatrix = DirectX::XMMatrixInverse(nullptr, sceneBuffer.viewProjMatrix);
-    sceneBuffer.cameraPosition = { cameraPosition.x, cameraPosition.y, cameraPosition.z, 0.f };
-    const Camera::Settings& cameraSettings{ pCamera->GetSettings() };
-    sceneBuffer.nearFar = { cameraSettings.nearPlane, cameraSettings.farPlane, 0.f, 0.f };
+    sceneBuffer.Update(pCamera);
+
+    CameraBuffer cullingCameraBuffer{ *m_pCullingCameraCB->GetStorageData() };
+    cullingCameraBuffer.Update(pCullingCamera);
 
     camerasMutexLock.unlock();
 
     m_pCameraCB->UpdateAll(&sceneBuffer, 1);
+    m_pCullingCameraCB->UpdateAll(&cullingCameraBuffer, 1);
     cameraBufferLock.unlock();
 
     m_pCameraCB->PerformUpdate(pDeviceContext, pCommandList);
+    m_pCullingCameraCB->PerformUpdate(pDeviceContext, pCommandList);
+
+    m_pCameraCB->GetResource()->ResourceTransition(
+        pCommandList,
+        D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER
+    );
+    m_pCullingCameraCB->GetResource()->ResourceTransition(
+        pCommandList,
+        D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER
+    );
 }
 
 void Scene::UpdateLightBuffer(
@@ -811,7 +938,7 @@ void Scene::DrawSettingsUI() {
             }
 
             if (m_isDebugCameraActive.load()) {
-                ImGui::TextUnformatted("Shadows follow the current camera");
+                ImGui::TextUnformatted("Shadows and culling follow the current camera");
                 if (ImGui::Button("Snap to current camera")) {
                     // Switching on starts there: off and on again
                     SwitchDebugCamera();
@@ -869,4 +996,33 @@ void Scene::DrawSettingsUI() {
         }
         ImGui::End();
     }
+
+    // Culling
+    {
+        if (ImGui::Begin("Culling")) {
+            DrawSettings(m_cullingSettings);
+        }
+        ImGui::End();
+    }
+}
+
+bool DrawSettings(Scene::CullingSettings& settings) {
+    bool isChanged{};
+
+    // Off draws everything in a single pass, which is the reference picture
+    isChanged |= ImGui::Checkbox("Two pass culling", &settings.twoPassCulling);
+
+    ImGui::BeginDisabled(!settings.twoPassCulling);
+    isChanged |= ImGui::Checkbox("Frustum culling", &settings.frustumCulling);
+    isChanged |= ImGui::Checkbox("Occlusion culling", &settings.occlusionCulling);
+
+    // Sphere is what the article tests, box survives non-uniform scale
+    int volume{ static_cast<int>(settings.boundingVolume) };
+    if (ImGui::Combo("Bounding volume", &volume, "AABB\0Sphere\0")) {
+        settings.boundingVolume = static_cast<BoundingVolumeType>(volume);
+        isChanged = true;
+    }
+    ImGui::EndDisabled();
+
+    return isChanged;
 }

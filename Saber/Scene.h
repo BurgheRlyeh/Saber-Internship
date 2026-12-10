@@ -10,6 +10,7 @@
 #include "IndirectCommand.h"
 #include "LightBuffer.h"
 #include "CameraBuffer.h"
+#include "CullingParams.h"
 #include "RenderSubsystemTypes.h"
 
 template <typename T>
@@ -35,10 +36,28 @@ class RenderSubsystem;
 class Texture;
 
 class Scene {
+public:
+    struct CullingSettings {
+        bool twoPassCulling{ true };
+        bool frustumCulling{ true };
+        bool occlusionCulling{ true };
+        BoundingVolumeType boundingVolume{ BoundingVolumeType::AABB };
+    };
+
+    // What both culling passes counted, one block per subsystem
+    struct SceneCullingStats {
+        CullingStats perSubsystem[static_cast<size_t>(RenderSubsystemType::Count)]{};
+    };
+
+private:
     std::wstring m_name{};
 
     std::shared_ptr<Buffer<CameraBuffer>> m_pCameraCB{};
     std::mutex m_cameraBufferMutex{};
+
+    // Always follows the current camera, not debug one
+    std::shared_ptr<Buffer<CameraBuffer>> m_pCullingCameraCB{};
+    std::shared_ptr<GPUResource> m_pCounterResetter{};
 
     std::vector<std::shared_ptr<LightSource>> m_pLights{};
 
@@ -87,6 +106,10 @@ class Scene {
     std::shared_ptr<HiDepthBuffer> m_pDepthBuffer{};
     std::shared_ptr<GBuffer> m_pGBuffer{};
 
+    CullingSettings m_cullingSettings{};
+    std::shared_ptr<GPUResource> m_pCullingStats{};
+
+    std::shared_ptr<ComputeObject> m_pOcclusionCulling{};
     std::shared_ptr<ComputeObject> m_pDeferredShadingComputeObject{};
 
     std::shared_ptr<RenderObject> m_pPostProcessing{};
@@ -136,6 +159,7 @@ public:
     void NextCamera();
     void SwitchCameraProjection();
     void SwitchDebugCamera();
+    bool IsDebugCameraActive() const;
 
     void SetAmbientLight(
         const DirectX::XMFLOAT3& color,
@@ -157,7 +181,19 @@ public:
         std::shared_ptr<DeviceContext> pDeviceContext,
         std::shared_ptr<CommandList> pCommandListDirect,
         D3D12_VIEWPORT viewport,
-        D3D12_RECT scissorRect
+        D3D12_RECT scissorRect,
+        bool secondPass = false
+    );
+
+    void SetOcclusionCullingComputeObject(std::shared_ptr<ComputeObject> pOcclusionCulling);
+
+    void ResetCullingStats(std::shared_ptr<CommandList> pCommandList);
+
+    void CullObjects(
+        const EnumFlags<RenderSubsystemType> type,
+        std::shared_ptr<DeviceContext> pDeviceContext,
+        std::shared_ptr<CommandList> pCommandList,
+        bool secondPass
     );
 
     // Once a frame, before the maps are rendered
@@ -227,3 +263,6 @@ private:
 public:
     void DrawSettingsUI();
 };
+
+// UI
+bool DrawSettings(Scene::CullingSettings& settings);
