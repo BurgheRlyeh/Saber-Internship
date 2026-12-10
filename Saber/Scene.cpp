@@ -95,6 +95,11 @@ m_pGBuffer(pGBuffer)
             .resInitState{ D3D12_RESOURCE_STATE_UNORDERED_ACCESS }
         }
     );
+    m_pCullingStatsReadback = std::make_unique<ReadbackBuffer<SceneCullingStats>>(
+        m_name + L"/CullingStatsReadback",
+        pDeviceContext->GetDevice(),
+        CullingStatsSlots
+    );
 
     m_pDebugCamera = std::make_shared<FlyCamera>();
     m_pDebugCamera->GetSettings().speed = 20.f;
@@ -432,6 +437,20 @@ void Scene::ResetCullingStats(std::shared_ptr<CommandList> pCommandList) {
     m_pCullingStats->ResetRange(pCommandList, *m_pCounterResetter, 0, sizeof(SceneCullingStats));
     pCommandList->KeepAlive(m_pCounterResetter);
     m_pCullingStats->ResourceTransition(pCommandList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+}
+
+void Scene::CopyCullingStatsForReadback(std::shared_ptr<CommandList> pCommandList) {
+    if (!m_pCullingStats || !m_pCullingStatsReadback) {
+        return;
+    }
+
+    m_pCullingStatsReadback->Copy(pCommandList, m_pCullingStats);
+}
+
+void Scene::FinishFrame(uint64_t fenceValue, uint64_t completedFenceValue) {
+    if (m_pCullingStatsReadback) {
+        m_pCullingStatsReadback->FinishFrame(fenceValue, completedFenceValue);
+    }
 }
 
 void Scene::CullObjects(
@@ -1001,9 +1020,102 @@ void Scene::DrawSettingsUI() {
     {
         if (ImGui::Begin("Culling")) {
             DrawSettings(m_cullingSettings);
+            DrawCullingStatsUI();
         }
         ImGui::End();
     }
+}
+
+void Scene::DrawCullingStatsUI() {
+    // The order follows the flags: Default, Dynamic, AlphaKill, AlphaKill | Dynamic
+    static constexpr const char* SubsystemNames[]{
+        "Static", "Dynamic", "Static alpha", "Dynamic alpha"
+    };
+    constexpr size_t SubsystemCount{ static_cast<size_t>(RenderSubsystemType::Count) };
+    static_assert(_countof(SubsystemNames) == SubsystemCount);
+
+    ImGui::SeparatorText("Counts");
+
+    if (!m_cullingSettings.twoPassCulling) {
+        ImGui::TextUnformatted("Two pass culling is off, nothing is counted");
+        return;
+    }
+
+    // Read back without stalling the GPU, so these describe a frame that has
+    // already been presented
+    const SceneCullingStats stats{ m_pCullingStatsReadback->GetLatest() };
+
+    CullingStats total{};
+    size_t totalObjects{};
+
+    constexpr ImGuiTableFlags TableFlags{
+        ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit
+    };
+    if (ImGui::BeginTable("CullingStats", 8, TableFlags)) {
+        ImGui::TableSetupColumn("Subsystem");
+        ImGui::TableSetupColumn("Objects");
+        ImGui::TableSetupColumn("Drawn 1");
+        ImGui::TableSetupColumn("Frustum 1");
+        ImGui::TableSetupColumn("Drawn 2");
+        ImGui::TableSetupColumn("Frustum 2");
+        ImGui::TableSetupColumn("Occluded");
+        ImGui::TableSetupColumn("Visible");
+        ImGui::TableHeadersRow();
+
+        auto drawRow = [](const char* name, size_t objects, const CullingStats& row) {
+            ImGui::TableNextRow();
+
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(name);
+
+            ImGui::TableNextColumn();
+            ImGui::Text("%zu", objects);
+
+            const uint32_t values[]{
+                row.drawn[0],
+                row.frustumCulled[0],
+                row.drawn[1],
+                row.frustumCulled[1],
+                row.occlusionCulledSecondPass,
+                row.visible
+            };
+            for (const uint32_t value : values) {
+                ImGui::TableNextColumn();
+                ImGui::Text("%u", value);
+            }
+        };
+
+        for (size_t i{}; i < SubsystemCount; ++i) {
+            const CullingStats& row{ stats.perSubsystem[i] };
+            const size_t objects{
+                m_pRenderSubsystems[i] ? m_pRenderSubsystems[i]->GetObjectsCount() : 0
+            };
+
+            drawRow(SubsystemNames[i], objects, row);
+
+            totalObjects += objects;
+            total.drawn[0] += row.drawn[0];
+            total.frustumCulled[0] += row.frustumCulled[0];
+            total.drawn[1] += row.drawn[1];
+            total.frustumCulled[1] += row.frustumCulled[1];
+            total.occlusionCulledSecondPass += row.occlusionCulledSecondPass;
+            total.visible += row.visible;
+        }
+
+        drawRow("Total", totalObjects, total);
+
+        ImGui::EndTable();
+    }
+
+    // Everything the first pass redrew and the second pass then found hidden was
+    // work spent on nothing, which is what the algorithm is judged by
+    const uint32_t drawn{ total.drawn[0] + total.drawn[1] };
+    ImGui::Text("Drawn %u, of them wasted %u", drawn, drawn - std::min(drawn, total.visible));
+
+    // The second pass tests every object, so its numbers describe the whole frame:
+    // the first pass only redraws what the previous frame left visible
+    ImGui::TextUnformatted("Drawn 1 is what the previous frame saw, drawn 2 what appeared");
+    ImGui::Text("Depth pyramid: %u x %u", m_pDepthBuffer->GetHzbSize(), m_pDepthBuffer->GetHzbSize());
 }
 
 bool DrawSettings(Scene::CullingSettings& settings) {

@@ -11,6 +11,7 @@
 #include "LightBuffer.h"
 #include "CameraBuffer.h"
 #include "CullingParams.h"
+#include "ReadbackBuffer.h"
 #include "RenderSubsystemTypes.h"
 
 template <typename T>
@@ -106,8 +107,12 @@ private:
     std::shared_ptr<HiDepthBuffer> m_pDepthBuffer{};
     std::shared_ptr<GBuffer> m_pGBuffer{};
 
+    // Written by the culling passes, copied out once per frame,
+    // read back a few frames later
+    static constexpr size_t CullingStatsSlots{ 8 };
     CullingSettings m_cullingSettings{};
     std::shared_ptr<GPUResource> m_pCullingStats{};
+    std::unique_ptr<ReadbackBuffer<SceneCullingStats>> m_pCullingStatsReadback{};
 
     std::shared_ptr<ComputeObject> m_pOcclusionCulling{};
     std::shared_ptr<ComputeObject> m_pDeferredShadingComputeObject{};
@@ -188,6 +193,8 @@ public:
     void SetOcclusionCullingComputeObject(std::shared_ptr<ComputeObject> pOcclusionCulling);
 
     void ResetCullingStats(std::shared_ptr<CommandList> pCommandList);
+    void CopyCullingStatsForReadback(std::shared_ptr<CommandList> pCommandList);
+    void FinishFrame(uint64_t fenceValue, uint64_t completedFenceValue);
 
     void CullObjects(
         const EnumFlags<RenderSubsystemType> type,
@@ -262,6 +269,9 @@ private:
 
 public:
     void DrawSettingsUI();
+
+private:
+    void DrawCullingStatsUI();
 };
 
 // UI

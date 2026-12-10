@@ -611,6 +611,7 @@ void Renderer::Render() {
         for (const EnumFlags<RenderSubsystemType> type : SubsystemTypes) {
             pScene->CullObjects(type, m_pDeviceContext, commandListForSecondPassCulling, true);
         }
+        pScene->CopyCullingStatsForReadback(commandListForSecondPassCulling);
         commandListForSecondPassCulling->PushForExecution();
     });
 
@@ -736,6 +737,7 @@ void Renderer::Render() {
     }
 
     m_pDeviceContext->FinishFrame(fenceValue, lastCompletedFenceValue);
+    pScene->FinishFrame(fenceValue, lastCompletedFenceValue);
 }
 
 void Renderer::MoveCamera(float forwardCoef, float rightCoef) {
